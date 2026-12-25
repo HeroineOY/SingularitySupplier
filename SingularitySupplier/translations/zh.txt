@@ -44,3 +44,4 @@ MAIN_SUPPLY_ON=主黑洞配送：开
 MAIN_SUPPLY_OFF=主黑洞配送：关
 FLUSH_BTN=吐出仓料
 FLUSH_WAIT=待吐出...
+STORE_MAT=存储材料

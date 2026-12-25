@@ -30,13 +30,15 @@ class Tag {
     public string ProperName(){return "";}
 }
 static class GameTags {
-    public static Tag Garbage,Stored,StoredPrivate,Creature,BaseMinion,MarkedForMove;
-    public static class Creatures {public static Tag ReservedByCreature;}
+    public static Tag Garbage=new Tag{IsValid=true},Stored=new Tag{IsValid=true},StoredPrivate=new Tag{IsValid=true},
+        Creature=new Tag{IsValid=true},BaseMinion=new Tag{IsValid=true},MarkedForMove=new Tag{IsValid=true};
+    public static class Creatures {public static Tag ReservedByCreature=new Tag{IsValid=true};}
 }
 class ChoreType {public string Id,Name;}
 class Db {
     static readonly Db inst=new Db();
     public ChoreType StorageFetch=new ChoreType{Id="StorageFetch",Name="StorageFetch"};
+    public ChoreType Fetch=new ChoreType{Id="Fetch",Name="Fetch"};
     public ChoreType EmptyStorage=new ChoreType{Id="EmptyStorage",Name="EmptyStorage"};
     public ChoreType Transport=new ChoreType{Id="Transport",Name="Transport"};
     public Db ChoreTypes {get{return this;}}
@@ -252,6 +254,19 @@ class OrderChecks {
         var picked=OrderLease.ExtractForDelivery(nsHold,null,FetchChore.material,300,nsChore);
         Check(picked==small && OrderLease.Deliver(nsChore,nsGate,nsHold,picked,200,300) && nsHold.MassStored()==500,"Non-splittable skip");
         Check(OrderLease.ClampScoop(big,300)==0 && OrderLease.ClampScoop(big,500)==500 && OrderLease.ClampScoop(bulk,0)==0,"ClampScoop bounds");
+
+        // 6. StorageFetch ("存储材料") vs Transport ("搬运/清扫") toggle truth table!
+        var normalBin=new FetchChore{choreType=Db.Get().ChoreTypes.StorageFetch};
+        var sweepBin=new FetchChore{choreType=Db.Get().ChoreTypes.StorageFetch,requiredTag=GameTags.Garbage};
+        bool sw;
+        // Storage ON, Transport OFF -> allows normal bin (sweepOnly=false), rejects Sweep-Only bin!
+        Check(OrderLease.AllowsChore(normalBin,id=>id=="StorageFetch",out sw) && !sw,"Store ON allows normal bin");
+        Check(!OrderLease.AllowsChore(sweepBin,id=>id=="StorageFetch",out sw),"Store ON rejects Sweep-Only bin");
+        // Storage OFF, Transport ON -> allows normal bin ONLY for sweep items (sweepOnly=true), allows Sweep-Only bin!
+        Check(OrderLease.AllowsChore(normalBin,id=>id=="Transport",out sw) && sw,"Transport ON allows normal bin sweepOnly");
+        Check(OrderLease.AllowsChore(sweepBin,id=>id=="Transport",out sw) && sw,"Transport ON allows Sweep-Only bin");
+        // Both OFF -> rejects both!
+        Check(!OrderLease.AllowsChore(normalBin,id=>false,out sw) && !OrderLease.AllowsChore(sweepBin,id=>false,out sw),"Both OFF rejects storage");
     }
     static void Main(){
         Check(OrderLease.Supported,"OrderLease reflection supported");

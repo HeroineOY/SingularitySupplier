@@ -30,6 +30,7 @@ namespace SingularitySupplier {
                 var set=new HashSet<ChoreType>();
                 foreach(var t in Db.Get().ChoreGroups.Hauling.choreTypes) if(t!=null)set.Add(t);
                 set.Add(Db.Get().ChoreTypes.StorageFetch);
+                set.Add(Db.Get().ChoreTypes.Fetch);
                 haulingSet=set;
             }
             return haulingSet.Contains(type);

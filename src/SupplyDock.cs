@@ -36,7 +36,7 @@ namespace SingularitySupplier {
         float velX,velY,accX;
         int homeCell,goal=-1,waypoint,searchCursor,sourceCursor,neutronTurn;
         float age,delay,stall,holdIdleTime;
-        bool working,restore,blocked,waiting,tripped,flushRequested,gatherSweep,mainWireless;
+        bool working,restore,blocked,waiting,tripped,flushRequested,gatherSweep,mainWireless,jobSweepOnly;
         readonly List<int> route=new List<int>();
         readonly Dictionary<Tag,float> sweepHold=new Dictionary<Tag,float>();
         FetchChore job;
@@ -171,7 +171,6 @@ namespace SingularitySupplier {
             get {
                 if(leg==Leg.Gather || leg==Leg.Collect || leg==Leg.Deliver || leg==Leg.Empty || leg==Leg.Flush)
                     return DescribeMain();
-                // If main singularity is idle, surface first active neutron star errand.
                 if(satellites!=null) {
                     for(int i=0;i<satellites.Length;i++) {
                         string desc=satellites[i].Describe();
@@ -249,8 +248,7 @@ namespace SingularitySupplier {
         internal float SweepReservedForTag(Tag tag) {
             if(!tag.IsValid)return 0f;
             float sum=0f;
-            if(leg==Leg.Deliver && job!=null && job.choreType==Db.Get().ChoreTypes.StorageFetch && cargoTag==tag && cargoMass>0.0005f)
-                sum+=cargoMass;
+            if(leg==Leg.Deliver && jobSweepOnly && cargoTag==tag && cargoMass>0.0005f)sum+=cargoMass;
             if(satellites!=null) {
                 for(int i=0;i<satellites.Length;i++)sum+=satellites[i].SweepReservedMassFor(tag);
             }
@@ -298,7 +296,8 @@ namespace SingularitySupplier {
             for(int i=0;i<n;i++) {
                 if(!string.IsNullOrEmpty(sweepKeys[i]) && sweepVals[i]>0.0005f) {
                     Tag t=new Tag(sweepKeys[i]);
-                    if(HoldMassForTag(t)>0.0005f)sweepHold[t]=Math.Min(sweepVals[i],HoldMassForTag(t));
+                    float phys=HoldMassForTag(t);
+                    if(phys>0.0005f)sweepHold[t]=Math.Min(sweepVals[i],phys);
                 }
             }
             SyncSweepLists();
@@ -314,26 +313,25 @@ namespace SingularitySupplier {
             }
             return sum;
         }
-        float FreeHoldMassForTag(Tag tag,bool sweep) {
+        float FreeHoldMassForTag(Tag tag,bool sweepOnly) {
             float physical=HoldMassForTag(tag);
             float free=Math.Max(0f,physical-ReservedForTag(tag));
-            if(sweep)free=Math.Min(free,SweepAvailableForTag(tag));
+            if(sweepOnly)free=Math.Min(free,SweepAvailableForTag(tag));
             return free;
         }
         // Try to match an active FetchChore against unreserved stock inside the Black Hole's void hold.
-        internal bool TryMatchInHold(FetchChore f,float maxKg,out Tag matchTag,out GameObject matchGo,out float takeKg,out string itemName) {
+        internal bool TryMatchInHold(FetchChore f,float maxKg,bool sweepOnly,out Tag matchTag,out GameObject matchGo,out float takeKg,out string itemName) {
             matchTag=Tag.Invalid;matchGo=null;takeKg=0f;itemName=null;
             if(hold==null || hold.items.Count==0 || f==null || f.destination==null || f.destination==hold)return false;
             float choreRoom=Math.Min(maxKg,Math.Min(OrderLease.Room(f.destination),Math.Min(f.AmountWaitingToFetch(),f.originalAmount)));
             if(choreRoom<=0.0005f)return false;
-            bool sweep=f.choreType==Db.Get().ChoreTypes.StorageFetch;
             for(int i=0;i<hold.items.Count;i++) {
                 var go=hold.items[i]; if(go==null)continue;
                 var p=go.GetComponent<Pickupable>();
                 if(p==null || p.KPrefabID==null || p.PrimaryElement==null || p.FetchTotalAmount<=0.0005f)continue;
                 if(!OrderLease.Matches(p,f))continue;
                 Tag tag=p.KPrefabID.PrefabTag;
-                float free=FreeHoldMassForTag(tag,sweep);
+                float free=FreeHoldMassForTag(tag,sweepOnly);
                 if(free<=0.0005f)continue;
                 float cap=Math.Min(choreRoom,Math.Min(free,p.FetchTotalAmount));
                 if(p.OnTake==null) {
@@ -354,26 +352,135 @@ namespace SingularitySupplier {
             var orders=index.Orders(parentWorld);
             for(int i=0;i<orders.Count;i++) {
                 var f=orders[i];
-                if(f==null || f.choreType==null || !Enabled(OrderLease.Kind(f)) || !OrderLease.Ready(f,null) || f.destination==hold)continue;
+                bool sweepOnly;
+                if(f==null || f.destination==hold || !OrderLease.AllowsChore(f,Enabled,out sweepOnly) || !OrderLease.Ready(f,null))continue;
                 Tag t;GameObject g;float kg;string n;
-                if(TryMatchInHold(f,tonnes*1000f,out t,out g,out kg,out n))return true;
+                if(TryMatchInHold(f,tonnes*1000f,sweepOnly,out t,out g,out kg,out n))return true;
             }
             return false;
         }
-        float AggregateDemand(List<FetchChore> orders,Pickupable sample,bool sweep) {
+        // Uses OrderLease.Eligible so a Storage Bin never counts its own or equal-priority contents as demand.
+        float AggregateDemand(List<FetchChore> orders,Pickupable sample,bool sweepOnly) {
             float total=0f;
-            var sweepType=Db.Get().ChoreTypes.StorageFetch;
             for(int i=0;i<orders.Count;i++) {
                 var other=orders[i];
-                if(other==null || other.choreType==null || other.destination==hold)continue;
-                if((other.choreType==sweepType)!=sweep)continue;
-                if(!Enabled(OrderLease.Kind(other)) || !OrderLease.Ready(other,null))continue;
-                if(!OrderLease.Matches(sample,other))continue;
+                if(other==null || other.destination==hold)continue;
+                bool otherSweep;
+                if(!OrderLease.AllowsChore(other,Enabled,out otherSweep) || otherSweep!=sweepOnly)continue;
+                if(!OrderLease.Ready(other,null) || !OrderLease.Eligible(sample,other,otherSweep))continue;
                 float need=Math.Min(OrderLease.Room(other.destination),Math.Min(other.AmountWaitingToFetch(),other.originalAmount));
                 if(need>0.0005f)total+=need;
             }
             return total;
         }
+
+        // Shared multi-item gravitational/pulsar batch capture (one stop absorbs multiple nearby piles into hold).
+        internal void GatherNearbyBatch(int parentWorld,Vector3 originPos,int originCell,float radius,int maxExtra,float remainingCapKg,float rateTonnes,bool isBlackHole) {
+            if(hold==null || maxExtra<=0 || remainingCapKg<=0.0005f || hold.RemainingCapacity()<=0.0005f || joules<=0 || unpaid>0)return;
+            var orders=index.Orders(parentWorld);
+            if(orders.Count==0)return;
+            float budgetKg=Math.Min(remainingCapKg,hold.RemainingCapacity());
+            int captured=0;
+            var deficitNormal=new Dictionary<Tag,float>();
+            var deficitSweep=new Dictionary<Tag,float>();
+            int scanLimit=Math.Min(orders.Count,64);
+            for(int n=0;n<scanLimit && captured<maxExtra;n++) {
+                if(budgetKg<=0.0005f || hold.RemainingCapacity()<=0.0005f || joules<=0 || unpaid>0)return;
+                var f=orders[n];
+                bool sweepOnly;
+                if(f==null || f.destination==hold || !OrderLease.AllowsChore(f,Enabled,out sweepOnly) || !OrderLease.Ready(f,null))continue;
+                int orderChecks=256;
+                foreach(Tag tag in f.tags) {
+                    var choices=index.Candidates(tag,f.criteria==FetchChore.MatchCriteria.MatchID,sweepOnly);
+                    if(choices==null)continue;
+                    for(int i=0;i<choices.Count && orderChecks>0;i++) {
+                        orderChecks--;
+                        var p=choices[i];
+                        if(p==null || p.storage==hold || !OrderLease.Eligible(p,f,sweepOnly))continue;
+                        int pCell=SourceCell(p);
+                        if(!index.Open(pCell) || WorldIndex.CellDist(originCell,pCell)>radius)continue;
+                        Tag pTag=p.KPrefabID.PrefabTag;
+                        var cache=sweepOnly?deficitSweep:deficitNormal;
+                        float deficit;
+                        if(!cache.TryGetValue(pTag,out deficit)) {
+                            deficit=AggregateDemand(orders,p,sweepOnly)-FreeHoldMassForTag(pTag,sweepOnly);
+                            cache[pTag]=deficit;
+                        }
+                        if(deficit<=0.0005f)continue;
+                        if(!field.Reaches(originCell,pCell,index.Revision))continue;
+                        float takeCap=Math.Min(budgetKg,Math.Min(deficit,hold.RemainingCapacity()));
+                        float kg=OrderLease.ClampScoop(p,takeCap);
+                        if(kg<=0.0005f)continue;
+                        Vector3 itemPos=Point(pCell);
+                        string itemName=OrderLease.ObjectName(p);
+                        var chunk=p.Take(kg);
+                        if(chunk==null || chunk.PrimaryElement==null || chunk.FetchTotalAmount<=0.0005f) {
+                            if(chunk!=null && chunk.gameObject!=null && (chunk.storage==null || chunk.storage==hold) && !hold.items.Contains(chunk.gameObject))
+                                hold.Store(chunk.gameObject,true,false,false,false);
+                            continue;
+                        }
+                        float actual=chunk.FetchTotalAmount;
+                        hold.Store(chunk.gameObject,true,false,false,false);
+                        if(sweepOnly)AddSweepMass(pTag,actual);
+                        cache[pTag]=Math.Max(0f,deficit-actual);
+                        budgetKg-=actual;
+                        captured++;
+                        holdIdleTime=0f;
+                        Debit(Balance.Gather(actual)*Balance.Rate(rateTonnes));
+                        if(isBlackHole) TransferFx.SpawnBlackHoleGather(index.id,itemPos,originPos);
+                        else TransferFx.SpawnNeutronGather(index.id,itemPos,originPos);
+                        Feedback.PopCollect(index.id,transform,itemPos,chunk.gameObject,pTag,itemName,actual);
+                        if(captured>=maxExtra || budgetKg<=0.0005f || hold.RemainingCapacity()<=0.0005f || joules<=0 || unpaid>0)return;
+                    }
+                    if(sweepOnly || orderChecks<=0)break;
+                }
+            }
+        }
+
+        // Shared multi-target simultaneous supply burst (Prism-style fan-out with distinct Black Hole / Neutron FX).
+        internal void DeliverNearbyBatch(int parentWorld,Vector3 originPos,int originCell,float radius,int maxExtra,float rateTonnes,bool isBlackHole) {
+            if(hold==null || hold.items.Count==0 || maxExtra<=0 || joules<=0 || unpaid>0)return;
+            var orders=index.Orders(parentWorld);
+            if(orders.Count==0)return;
+            int deliveredCount=0;
+            for(int i=0;i<orders.Count && deliveredCount<maxExtra;i++) {
+                if(joules<=0 || unpaid>0 || hold.items.Count==0)break;
+                var f=orders[i];
+                if(f==null || f.destination==null || f.destination==hold)continue;
+                bool sweepOnly;
+                if(!OrderLease.AllowsChore(f,Enabled,out sweepOnly) || !OrderLease.Ready(f,null))continue;
+                int destCell=Grid.PosToCell(f.destination);
+                if(WorldIndex.CellDist(originCell,destCell)>radius)continue;
+                Tag mTag;GameObject mGo;float mKg;string mName;
+                if(!TryMatchInHold(f,tonnes*1000f,sweepOnly,out mTag,out mGo,out mKg,out mName))continue;
+                if(!field.Reaches(originCell,destCell,index.Revision))continue;
+                var gate2=OrderLease.Claim(f);
+                if(gate2==null)continue;
+                try {
+                    Transform destTf=f.destination.transform;
+                    Vector3 destPos=Point(destCell);
+                    string dName=OrderLease.ObjectName(f.destination);
+                    string tLabel=OrderLease.ChoreTitle(f);
+                    var extracted=OrderLease.ExtractForDelivery(hold,mGo,mTag,mKg,f);
+                    if(extracted==null)continue;
+                    float delivered=extracted.FetchTotalAmount;
+                    GameObject itemRef=extracted.gameObject;
+                    if(!OrderLease.Deliver(f,gate2,hold,extracted,delivered,mKg))continue;
+                    if(sweepOnly)ConsumeSweepMass(mTag,delivered);
+                    else ClampSweepTag(mTag);
+                    Debit(Balance.Deliver()*Balance.Rate(rateTonnes));
+                    if(isBlackHole) TransferFx.SpawnBlackHoleDeliver(index.id,originPos,destPos);
+                    else TransferFx.SpawnNeutronDeliver(index.id,originPos,destPos);
+                    Feedback.PopDeliver(index.id,destTf,itemRef,mTag,mName,delivered,dName);
+                    RecordCompletion(tLabel,mName,delivered,dName);
+                    holdIdleTime=0f;
+                    deliveredCount++;
+                } finally {
+                    gate2.Taken=false;
+                }
+            }
+        }
+
         void DumpUnreservedHold() {
             if(hold==null || hold.items.Count==0) {
                 sweepHold.Clear();SyncSweepLists();flushRequested=false;holdIdleTime=0f;
@@ -528,14 +635,13 @@ namespace SingularitySupplier {
             goal=-1;route.Clear();waypoint=0;leg=Leg.Idle;
             cargoItem=null;cargoTag=Tag.Invalid;cargoMass=0f;
             cargoName=null;targetName=null;taskLabel=null;
-            gatherSweep=false;mainWireless=false;
+            gatherSweep=false;mainWireless=false;jobSweepOnly=false;
         }
         bool RouteTo(int cell,Leg next) {
             if(!field.BuildSmooth(Cell,cell,index.Revision,route)){blocked=true;return false;}
             blocked=false;goal=cell;waypoint=0;leg=next;return true;
         }
         void Abort() {
-            // Physical items stay safely in hold as hot cache (delivered by neutrons or flushed after 15s idle).
             Release();
             delay=0.35f;
         }
@@ -544,21 +650,21 @@ namespace SingularitySupplier {
             restore=false;
             holdIdleTime=0f;
             if(hold==null || hold.items.Count==0){cargoType=null;cargoGoal=-1;return;}
-            // If direct delivery was active before save, try rebinding the exact order;
-            // otherwise keep items in hold as hot cache for immediate wireless dispatch or 15s idle flush.
             if(MainDeliversDirectly && cargoType!=null && Enabled(cargoType)) {
                 var contents=hold.items[0]==null?null:hold.items[0].GetComponent<Pickupable>();
                 if(contents!=null) {
                     int parentWorld=gameObject.GetMyParentWorldId();
                     foreach(var f in index.Orders(parentWorld)) {
-                        if(!OrderLease.Ready(f,null) || OrderLease.Kind(f)!=cargoType ||
-                           Grid.PosToCell(f.destination)!=cargoGoal || !OrderLease.Matches(contents,f) ||
+                        bool sweepOnly;
+                        if(!OrderLease.AllowsChore(f,Enabled,out sweepOnly) || !OrderLease.Ready(f,null) ||
+                           OrderLease.Kind(f)!=cargoType || Grid.PosToCell(f.destination)!=cargoGoal ||
+                           !OrderLease.Matches(contents,f) ||
                            contents.FetchTotalAmount>Math.Min(Math.Min(f.AmountWaitingToFetch(),f.originalAmount),OrderLease.Room(f.destination))+0.001f)
                             continue;
                         if(!RouteTo(cargoGoal,Leg.Deliver))continue;
                         lease=OrderLease.Claim(f);
                         if(lease!=null){
-                            job=f;cargoItem=contents.gameObject;
+                            job=f;jobSweepOnly=sweepOnly;cargoItem=contents.gameObject;
                             cargoTag=contents.KPrefabID!=null?contents.KPrefabID.PrefabTag:Tag.Invalid;
                             cargoMass=contents.FetchTotalAmount;
                             cargoName=OrderLease.ObjectName(contents);
@@ -574,43 +680,42 @@ namespace SingularitySupplier {
         }
 
         // Bulk demand gathering: aggregate unmet demand across active enabled chores
-        // so one Black Hole scoop feeds all 1-3 Neutron Stars wirelessly in parallel.
+        // so one Black Hole sweep feeds all 1-3 Neutron Stars wirelessly in parallel.
         bool DispatchGather(int parentWorld) {
             if(hold==null || hold.RemainingCapacity()<=0.0005f)return false;
             var orders=index.Orders(parentWorld);
             if(orders.Count==0)return false;
             int start=Cell,budget=4096;
-            var sweepType=Db.Get().ChoreTypes.StorageFetch;
             var deficitCache=new Dictionary<Tag,float>();
             int scanLimit=Math.Min(orders.Count,64);
             for(int n=0;n<scanLimit && budget>0;n++) {
                 if(searchCursor>=orders.Count)searchCursor=0;
                 var f=orders[searchCursor++];
-                if(f==null || f.choreType==null || !Enabled(OrderLease.Kind(f)) || !OrderLease.Ready(f,null) || f.destination==hold)continue;
+                bool sweepOnly;
+                if(f==null || f.destination==hold || !OrderLease.AllowsChore(f,Enabled,out sweepOnly) || !OrderLease.Ready(f,null))continue;
                 int to=Grid.PosToCell(f.destination);
                 if(!field.Reaches(start,to,index.Revision))continue;
-                bool sweep=f.choreType==sweepType;
                 Pickupable best=null;
                 float bestCost=float.MaxValue,bestScoop=0f;
                 int pick=-1;
                 int orderBudget=Math.Min(budget,512);
                 foreach(Tag tag in f.tags) {
-                    var choices=index.Candidates(tag,f.criteria==FetchChore.MatchCriteria.MatchID,sweep);
+                    var choices=index.Candidates(tag,f.criteria==FetchChore.MatchCriteria.MatchID,sweepOnly);
                     if(choices==null)continue;
                     int offset=choices.Count>orderBudget?sourceCursor:0;
                     for(int i=0;i<choices.Count && orderBudget>0;i++) {
                         var p=choices[(offset+i)%choices.Count];orderBudget--;budget--;
                         if(orderBudget==0)sourceCursor=(offset+i+1)%choices.Count;
-                        if(p==null || !OrderLease.Eligible(p,f))continue;
+                        if(p==null || !OrderLease.Eligible(p,f,sweepOnly))continue;
                         Tag pTag=p.KPrefabID.PrefabTag;
                         float deficit;
-                        if(!sweep) {
+                        if(!sweepOnly && p.storage==null) {
                             if(!deficitCache.TryGetValue(pTag,out deficit)) {
                                 deficit=AggregateDemand(orders,p,false)-FreeHoldMassForTag(pTag,false);
                                 deficitCache[pTag]=deficit;
                             }
                         } else {
-                            deficit=AggregateDemand(orders,p,true)-FreeHoldMassForTag(pTag,true);
+                            deficit=AggregateDemand(orders,p,sweepOnly)-FreeHoldMassForTag(pTag,sweepOnly);
                         }
                         if(deficit<=0.0005f)continue;
                         int cell=SourceCell(p);
@@ -622,10 +727,10 @@ namespace SingularitySupplier {
                         if(cost>=bestCost || !field.Reaches(start,cell,index.Revision))continue;
                         best=p;pick=cell;bestScoop=scoop;bestCost=cost;
                     }
-                    if(sweep || orderBudget==0)break;
+                    if(sweepOnly || orderBudget==0)break;
                 }
                 if(best!=null && RouteTo(pick,Leg.Gather)) {
-                    source=best;requested=bestScoop;tripTonnes=tonnes;gatherSweep=sweep;
+                    source=best;requested=bestScoop;tripTonnes=tonnes;gatherSweep=sweepOnly;
                     cargoTag=best.KPrefabID.PrefabTag;
                     cargoName=OrderLease.ObjectName(best);
                     taskLabel=Texts.Get("GATHER");targetName="";
@@ -648,7 +753,6 @@ namespace SingularitySupplier {
             }
             return false;
         }
-        // Used when MainDeliversDirectly is enabled (user toggled main supply ON, or neutrons == 0).
         bool DispatchDirect(int parentWorld) {
             if(DispatchEmpty(parentWorld))return true;
             var orders=index.Orders(parentWorld);
@@ -659,16 +763,17 @@ namespace SingularitySupplier {
                 int scanLimit=Math.Min(orders.Count,64);
                 for(int n=0;n<scanLimit;n++) {
                     var f=orders[(searchCursor+n)%orders.Count];
-                    if(f==null || f.choreType==null || !Enabled(OrderLease.Kind(f)) || !OrderLease.Ready(f,null) || f.destination==hold)continue;
+                    bool sweepOnly;
+                    if(f==null || f.destination==hold || !OrderLease.AllowsChore(f,Enabled,out sweepOnly) || !OrderLease.Ready(f,null))continue;
                     int to=Grid.PosToCell(f.destination);
                     if(!field.Reaches(start,to,index.Revision))continue;
                     Tag mTag;GameObject mGo;float mKg;string mName;
-                    if(!TryMatchInHold(f,tonnes*1000f,out mTag,out mGo,out mKg,out mName))continue;
+                    if(!TryMatchInHold(f,tonnes*1000f,sweepOnly,out mTag,out mGo,out mKg,out mName))continue;
                     if(!RouteTo(to,Leg.Deliver))continue;
                     lease=OrderLease.Claim(f);
                     if(lease==null){Release();continue;}
                     searchCursor=(searchCursor+n+1)%orders.Count;
-                    job=f;tripTonnes=tonnes;mainWireless=true;
+                    job=f;tripTonnes=tonnes;mainWireless=true;jobSweepOnly=sweepOnly;
                     cargoItem=mGo;cargoTag=mTag;cargoMass=mKg;cargoName=mName;
                     targetName=OrderLease.ObjectName(f.destination);
                     taskLabel=OrderLease.ChoreTitle(f);
@@ -681,7 +786,8 @@ namespace SingularitySupplier {
             for(int n=0;n<Math.Min(orders.Count,64) && budget>0;n++) {
                 if(searchCursor>=orders.Count)searchCursor=0;
                 var f=orders[searchCursor++];
-                if(f==null || f.choreType==null || !Enabled(OrderLease.Kind(f)) || !OrderLease.Ready(f,null) || f.destination==hold)continue;
+                bool sweepOnly;
+                if(f==null || f.destination==hold || !OrderLease.AllowsChore(f,Enabled,out sweepOnly) || !OrderLease.Ready(f,null))continue;
                 int to=Grid.PosToCell(f.destination);
                 if(!field.Reaches(start,to,index.Revision))continue;
                 float limit=Math.Min(tonnes*1000,OrderLease.Room(f.destination));
@@ -689,16 +795,15 @@ namespace SingularitySupplier {
                 Pickupable best=null;
                 float bestCost=float.MaxValue,quantity=0;
                 int pick=-1;
-                bool sweep=f.choreType==Db.Get().ChoreTypes.StorageFetch;
                 int orderBudget=Math.Min(budget,512);
                 foreach(Tag tag in f.tags) {
-                    var choices=index.Candidates(tag,f.criteria==FetchChore.MatchCriteria.MatchID,sweep);
+                    var choices=index.Candidates(tag,f.criteria==FetchChore.MatchCriteria.MatchID,sweepOnly);
                     if(choices==null)continue;
                     int offset=choices.Count>orderBudget?sourceCursor:0;
                     for(int i=0;i<choices.Count && orderBudget>0;i++) {
                         var p=choices[(offset+i)%choices.Count];orderBudget--;budget--;
                         if(orderBudget==0)sourceCursor=(offset+i+1)%choices.Count;
-                        if(p==null || !OrderLease.Eligible(p,f))continue;
+                        if(p==null || !OrderLease.Eligible(p,f,sweepOnly))continue;
                         int cell=SourceCell(p);
                         if(!index.Open(cell))continue;
                         float amount=OrderLease.Quantity(p,f,limit);
@@ -707,12 +812,12 @@ namespace SingularitySupplier {
                         if(cost>=bestCost || !field.Reaches(start,cell,index.Revision))continue;
                         best=p;pick=cell;quantity=amount;bestCost=cost;
                     }
-                    if(sweep || orderBudget==0)break;
+                    if(sweepOnly || orderBudget==0)break;
                 }
                 if(best!=null && RouteTo(pick,Leg.Collect)) {
                     lease=OrderLease.Claim(f);
                     if(lease==null){Release();continue;}
-                    job=f;source=best;requested=quantity;tripTonnes=tonnes;
+                    job=f;source=best;requested=quantity;tripTonnes=tonnes;jobSweepOnly=sweepOnly;
                     cargoName=OrderLease.ObjectName(best);
                     targetName=OrderLease.ObjectName(f.destination);
                     taskLabel=OrderLease.ChoreTitle(f);
@@ -732,39 +837,48 @@ namespace SingularitySupplier {
             float totalNeed=AggregateDemand(orders,source,gatherSweep);
             float freeHold=FreeHoldMassForTag(source.KPrefabID.PrefabTag,gatherSweep);
             float deficit=totalNeed-freeHold;
-            if(deficit<=0.0005f){Abort();return;}
-            float cap=Math.Min(Math.Min(requested,deficit),hold.RemainingCapacity());
-            float kg=OrderLease.ClampScoop(source,cap);
-            if(kg<=0.0005f){Abort();return;}
-            Tag itemTag=source.KPrefabID.PrefabTag;
-            string itemName=OrderLease.ObjectName(source);
-            bool wasSweep=gatherSweep;
-            var chunk=source.Take(kg);
-            if(chunk==null || chunk.PrimaryElement==null || chunk.FetchTotalAmount<=0.0005f) {
-                if(chunk!=null && chunk.gameObject!=null && (chunk.storage==null || chunk.storage==hold) && !hold.items.Contains(chunk.gameObject))
-                    hold.Store(chunk.gameObject,true,false,false,false);
-                Abort();return;
+            float remainingTrip=tripTonnes*1000f;
+            float takenPrimary=0f;
+            if(deficit>0.0005f) {
+                float cap=Math.Min(Math.Min(requested,deficit),hold.RemainingCapacity());
+                float kg=OrderLease.ClampScoop(source,cap);
+                if(kg>0.0005f) {
+                    Tag itemTag=source.KPrefabID.PrefabTag;
+                    string itemName=OrderLease.ObjectName(source);
+                    bool wasSweep=gatherSweep;
+                    Vector3 srcPos=Point(SourceCell(source));
+                    var chunk=source.Take(kg);
+                    if(chunk!=null && chunk.PrimaryElement!=null && chunk.FetchTotalAmount>0.0005f) {
+                        takenPrimary=chunk.FetchTotalAmount;
+                        TransferFx.SpawnBlackHoleGather(index.id,srcPos,position);
+                        Feedback.PopCollect(index.id,transform,position,chunk.gameObject,itemTag,itemName,takenPrimary);
+                        hold.Store(chunk.gameObject,true,false,false,false);
+                        if(wasSweep)AddSweepMass(itemTag,takenPrimary);
+                        Debit(Balance.Gather(takenPrimary)*Balance.Rate(tripTonnes));
+                        holdIdleTime=0f;
+                    } else if(chunk!=null && chunk.gameObject!=null && (chunk.storage==null || chunk.storage==hold) && !hold.items.Contains(chunk.gameObject)) {
+                        hold.Store(chunk.gameObject,true,false,false,false);
+                    }
+                }
             }
-            float actual=chunk.FetchTotalAmount;
-            Feedback.PopCollect(index.id,transform,position,chunk.gameObject,itemTag,itemName,actual);
-            hold.Store(chunk.gameObject,true,false,false,false);
-            if(wasSweep)AddSweepMass(itemTag,actual);
-            Debit(Balance.Gather(actual)*Balance.Rate(tripTonnes));
-            holdIdleTime=0f;
+            // Gravitational multi-item siphon sweep: absorb additional nearby needed piles in one stop!
+            float remBudget=Math.Max(0f,remainingTrip-takenPrimary);
+            GatherNearbyBatch(parentWorld,position,Cell,Balance.BlackHoleRange,Balance.BlackHoleMaxGatherBatch,remBudget,tripTonnes,true);
             Release();
             delay=0.05f;
             WakeOrbitingSatellites();
         }
-        void Collect() {
+        void Collect(int parentWorld) {
             Unreserve();
-            if(!ValidJob() || !OrderLease.Eligible(source,job) || SourceCell(source)!=Cell){Abort();return;}
+            if(!ValidJob() || !OrderLease.Eligible(source,job,jobSweepOnly) || SourceCell(source)!=Cell){Abort();return;}
             float kg=OrderLease.Quantity(source,job,Math.Min(requested,OrderLease.Room(job.destination)));
             int to=Grid.PosToCell(job.destination);
             if(kg<=0 || !RouteTo(to,Leg.Deliver)){Abort();return;}
             Tag itemTag=source.KPrefabID!=null?source.KPrefabID.PrefabTag:Tag.Invalid;
             string itemName=OrderLease.ObjectName(source);
             string kind=OrderLease.Kind(job);
-            bool wasSweep=job.choreType==Db.Get().ChoreTypes.StorageFetch;
+            bool wasSweep=jobSweepOnly;
+            Vector3 srcPos=Point(SourceCell(source));
             var chunk=source.Take(kg);
             if(chunk==null || chunk.PrimaryElement==null || chunk.FetchTotalAmount<=0.0005f) {
                 if(chunk!=null && chunk.gameObject!=null && (chunk.storage==null || chunk.storage==hold) && !hold.items.Contains(chunk.gameObject))
@@ -773,6 +887,7 @@ namespace SingularitySupplier {
             }
             float actual=chunk.FetchTotalAmount;
             cargoItem=chunk.gameObject;cargoTag=itemTag;cargoMass=actual;cargoName=itemName;
+            TransferFx.SpawnBlackHoleGather(index.id,srcPos,position);
             Feedback.PopCollect(index.id,transform,position,chunk.gameObject,itemTag,itemName,actual);
             var stored=hold.Store(chunk.gameObject,true,false,false,false);
             if(stored!=null)cargoItem=stored;
@@ -780,12 +895,20 @@ namespace SingularitySupplier {
             holdIdleTime=0f;
             source=null;cargoType=kind;cargoGoal=to;
             Debit(Balance.Gather(actual)*Balance.Rate(tripTonnes));
+            // Also siphon additional nearby needed materials into hold while here!
+            float remBudget=Math.Max(0f,tripTonnes*1000f-actual);
+            if(remBudget>0.0005f) {
+                GatherNearbyBatch(parentWorld,position,Cell,Balance.BlackHoleRange,Balance.BlackHoleMaxGatherBatch,remBudget,tripTonnes,true);
+                WakeOrbitingSatellites();
+            }
         }
-        void Deliver() {
+        void Deliver(int parentWorld) {
             if(cargoMass<=0.0005f || job==null || job.destination==null || Grid.PosToCell(job.destination)!=Cell){Abort();return;}
             Transform destTf=job.destination.transform;
+            Vector3 destPos=Point(Cell);
             string dName=targetName??OrderLease.ObjectName(job.destination);
-            bool wasSweep=job.choreType==Db.Get().ChoreTypes.StorageFetch;
+            bool wasSweep=jobSweepOnly;
+            float rateT=tripTonnes;
             var extracted=OrderLease.ExtractForDelivery(hold,cargoItem,cargoTag,cargoMass,job);
             if(extracted==null){Abort();return;}
             float delivered=extracted.FetchTotalAmount;
@@ -796,18 +919,22 @@ namespace SingularitySupplier {
             if(!OrderLease.Deliver(job,lease,hold,extracted,delivered,cargoMass)){Abort();return;}
             if(wasSweep)ConsumeSweepMass(iTag,delivered);
             else ClampSweepTag(iTag);
-            Debit(Balance.Deliver()*Balance.Rate(tripTonnes));
+            Debit(Balance.Deliver()*Balance.Rate(rateT));
+            TransferFx.SpawnBlackHoleDeliver(index.id,position,destPos);
             Feedback.PopDeliver(index.id,destTf,itemRef,iTag,iName,delivered,dName);
             RecordCompletion(tLabel,iName,delivered,dName);
             holdIdleTime=0f;
             cargoType=null;cargoGoal=-1;
             Release();
+            // Simultaneous Black Hole gravitational multi-supply burst to nearby buildings!
+            DeliverNearbyBatch(parentWorld,position,Cell,Balance.BlackHoleRange,Balance.BlackHoleMaxDeliverBatch,rateT,true);
             delay=0;
         }
         bool ValidJob() {
             if(leg==Leg.Empty)return OrderLease.CanEmpty(empty,lease) && Enabled(empty.choreType.Id) &&
                 Grid.PosToCell(empty.gameObject)==goal;
-            return job!=null && OrderLease.Ready(job,lease) && Enabled(OrderLease.Kind(job)) &&
+            bool sweepOnly;
+            return job!=null && OrderLease.AllowsChore(job,Enabled,out sweepOnly) && OrderLease.Ready(job,lease) &&
                 (leg!=Leg.Collect || (source!=null && SourceCell(source)==goal));
         }
         public void Sim200ms(float dt) {
@@ -853,7 +980,6 @@ namespace SingularitySupplier {
                     if(stall>=5)Abort();
                 } else stall=0;
 
-                // Track idle surplus cache timer (15s hot cache -> auto return & flush at dock).
                 if(hold!=null && hold.items.Count>0) {
                     bool busyOrNeeded=TotalReservedInHold()>0.0005f || leg==Leg.Gather || leg==Leg.Collect ||
                         leg==Leg.Deliver || (working && AnyHoldItemNeeded(parentWorld));
@@ -886,8 +1012,8 @@ namespace SingularitySupplier {
                         }
                     } else if(goal>=0 && waypoint>=route.Count && (position-GoalPosition()).sqrMagnitude<=0.0009f) {
                         if(leg==Leg.Gather)Gather(parentWorld);
-                        else if(leg==Leg.Collect)Collect();
-                        else if(leg==Leg.Deliver)Deliver();
+                        else if(leg==Leg.Collect)Collect(parentWorld);
+                        else if(leg==Leg.Deliver)Deliver(parentWorld);
                         else if(leg==Leg.Empty) {
                             Transform tTf=empty!=null && empty.gameObject!=null?empty.gameObject.transform:null;
                             string bName=targetName??(tTf!=null?OrderLease.ObjectName(tTf):"");

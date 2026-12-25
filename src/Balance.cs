@@ -6,6 +6,9 @@ namespace SingularitySupplier {
         public const int DefaultNeutrons=1,MaxNeutrons=3;
         public const float Capacity=3*1000000f,Speed=8.5f,Accel=22f,Brake=18f,MaxTilt=30f;
         public const float NeutronSpeed=11.5f,NeutronAccel=30f,NeutronBrake=24f;
+        public const float BlackHoleRange=6.5f,NeutronRange=5.5f,NeutronGatherRange=4.0f;
+        public const int BlackHoleMaxGatherBatch=12,BlackHoleMaxDeliverBatch=10;
+        public const int NeutronMaxDeliverBatch=8,NeutronMaxGatherBatch=4;
         public const float OrbitRadiusX=0.78f,OrbitRadiusY=0.34f,OrbitOmega=1.45f,NeutronSizeCells=0.40f;
         public const float HorizonScale=0.966f;
         // Prism 1.1, normal mode. One source stack per trip, one destination.

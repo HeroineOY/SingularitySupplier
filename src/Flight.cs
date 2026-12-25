@@ -67,6 +67,7 @@ namespace SingularitySupplier {
                 }
             }
             users=1;
+            TransferFx.Acquire();
         }
         internal Flight(int worldId,Vector3 pos) {
             try { Acquire(); }
@@ -174,6 +175,7 @@ namespace SingularitySupplier {
             UnityEngine.Object.Destroy(root);
             if(--users!=0)return;
             nextSlot=0;
+            TransferFx.Release();
             ReleaseAssets();
         }
         static void ReleaseAssets() {

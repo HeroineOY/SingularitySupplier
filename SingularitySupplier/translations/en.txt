@@ -44,3 +44,4 @@ MAIN_SUPPLY_ON=Main deliver: ON
 MAIN_SUPPLY_OFF=Main deliver: OFF
 FLUSH_BTN=Drop hold
 FLUSH_WAIT=Draining...
+STORE_MAT=Store materials

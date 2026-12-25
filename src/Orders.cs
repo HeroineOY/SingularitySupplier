@@ -71,10 +71,37 @@ namespace SingularitySupplier {
             foreach(var tag in f.forbiddenTags)if(tag!=GameTags.Stored && tag!=GameTags.StoredPrivate && id.HasTag(tag))return false;
             return true;
         }
-        // Sweeps are paired with a storage request by ClearableManager.
+        // Categorize FetchChore for display/status; StorageFetch with Sweep-Only belongs to Transport,
+        // while regular StorageFetch/Fetch belongs to the dedicated StorageFetch ("存储材料") toggle.
         public static string Kind(FetchChore f) {
             var types=Db.Get().ChoreTypes;
-            return f.choreType==types.StorageFetch?types.Transport.Id:f.choreType.Id;
+            if(f.choreType==types.StorageFetch || f.choreType==types.Fetch)
+                return f.requiredTag==GameTags.Garbage?types.Transport.Id:types.StorageFetch.Id;
+            return f.choreType.Id;
+        }
+        // Evaluates whether a dock's toggles allow this FetchChore, and whether only
+        // sweep-marked (GameTags.Garbage) items may fulfill it.
+        public static bool AllowsChore(FetchChore f,Func<string,bool> enabled,out bool sweepOnly) {
+            sweepOnly=false;
+            if(f==null || f.choreType==null)return false;
+            var types=Db.Get().ChoreTypes;
+            if(f.choreType==types.StorageFetch || f.choreType==types.Fetch) {
+                if(f.requiredTag==GameTags.Garbage) {
+                    sweepOnly=true;
+                    return enabled(types.Transport.Id);
+                }
+                if(enabled(types.StorageFetch.Id)) {
+                    sweepOnly=false;
+                    return true;
+                }
+                if(enabled(types.Transport.Id)) {
+                    sweepOnly=true;
+                    return true;
+                }
+                return false;
+            }
+            sweepOnly=f.requiredTag==GameTags.Garbage;
+            return enabled(f.choreType.Id);
         }
         static bool Live(Chore f) {
             return f!=null && !f.isNull && !f.isComplete && f.provider!=null && f.choreType!=null &&
@@ -137,11 +164,11 @@ namespace SingularitySupplier {
                 kg=Math.Min(kg,cap.UserMaxCapacity-target.MassStored());
             return kg;
         }
-        internal static bool Eligible(Pickupable p,FetchChore f) {
+        internal static bool Eligible(Pickupable p,FetchChore f,bool sweepOnly) {
             if(p==null || p.KPrefabID==null || p.IsEntombed || p.PrimaryElement==null ||
                 p.UnreservedFetchAmount<=0 || p.storage==f.destination)return false;
             var id=p.KPrefabID;
-            if(f.choreType==Db.Get().ChoreTypes.StorageFetch && !id.HasTag(GameTags.Garbage))return false;
+            if(sweepOnly && !id.HasTag(GameTags.Garbage))return false;
             if(id.HasTag(GameTags.StoredPrivate)||id.HasTag(GameTags.Creatures.ReservedByCreature)||
                 id.HasTag(GameTags.Creature)||id.HasTag(GameTags.BaseMinion)||id.HasTag(GameTags.MarkedForMove))return false;
             if(p.storage!=null && (!p.storage.allowItemRemoval || p.storage.GetComponent<SupplyDock>()!=null))return false;
@@ -150,6 +177,10 @@ namespace SingularitySupplier {
             if(eq!=null && eq.isEquipped)return false;
             var sm=p.GetSMI<FetchableMonitor.Instance>();
             return sm==null || !sm.sm.forceUnfetchable.Get(sm);
+        }
+        internal static bool Eligible(Pickupable p,FetchChore f) {
+            bool sweepOnly=f!=null && (f.requiredTag==GameTags.Garbage || f.choreType==Db.Get().ChoreTypes.StorageFetch);
+            return Eligible(p,f,sweepOnly);
         }
         internal static bool EligibleSource(Pickupable p,bool sweep,Storage excludeHold) {
             if(p==null || p.KPrefabID==null || p.IsEntombed || p.PrimaryElement==null ||

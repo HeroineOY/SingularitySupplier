@@ -318,9 +318,13 @@ namespace SingularitySupplier {
             csf.verticalFit=ContentSizeFitter.FitMode.PreferredSize;
             scroll.content=crt;
 
-            var list=new List<ChoreType>();
+            var list=new List<KeyValuePair<string,string>>();
             var seen=new HashSet<string>();
-            foreach(var type in types)if(type!=null && seen.Add(type.Id))list.Add(type);
+            foreach(var type in types)
+                if(type!=null && seen.Add(type.Id))list.Add(new KeyValuePair<string,string>(type.Id,type.Name));
+            var storeType=Db.Get().ChoreTypes.StorageFetch;
+            if(storeType!=null && seen.Add(storeType.Id))
+                list.Add(new KeyValuePair<string,string>(storeType.Id,Texts.Get("STORE_MAT")));
             for(int i=0;i<list.Count;i+=2) {
                 var rowGo=MakeObj(content.transform,"Row"+(i/2));
                 var rLe=rowGo.AddComponent<LayoutElement>();
@@ -328,8 +332,8 @@ namespace SingularitySupplier {
                 var rHl=rowGo.AddComponent<HorizontalLayoutGroup>();
                 rHl.spacing=3;rHl.childControlWidth=true;rHl.childControlHeight=true;
                 rHl.childForceExpandWidth=true;rHl.childForceExpandHeight=true;
-                AddChoice(rowGo.transform,list[i].Id,list[i].Name,false);
-                if(i+1<list.Count) AddChoice(rowGo.transform,list[i+1].Id,list[i+1].Name,false);
+                AddChoice(rowGo.transform,list[i].Key,list[i].Value,false);
+                if(i+1<list.Count) AddChoice(rowGo.transform,list[i+1].Key,list[i+1].Value,false);
                 else {
                     var spacer=MakeObj(rowGo.transform,"Spacer");
                     var sLe=spacer.AddComponent<LayoutElement>();
