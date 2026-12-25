@@ -5,8 +5,11 @@ using KSerialization;
 
 namespace SingularitySupplier {
     [SerializationConfig(MemberSerialization.OptIn)]
-    public sealed partial class SupplyDock : KMonoBehaviour,ISaveLoadable,ISim200ms,ISim33ms,IRenderEveryTick {
+    public sealed partial class SupplyDock : KMonoBehaviour,ISaveLoadable,ISim200ms,ISimEveryTick,IRenderEveryTick {
         const float IdleFlushSeconds=15f;
+        const float HoverLoiterSeconds=1.2f;
+        const float TaskArriveRadius=0.42f;
+        const float HomeArriveRadius=0.05f;
 
         [Serialize] float watts=Balance.DefaultPower;
         [Serialize] float tonnes=Balance.DefaultTonnes;
@@ -35,11 +38,11 @@ namespace SingularitySupplier {
         WorldIndex index;
         RouteField field;
         Flight view;
-        Vector3 position,previous,home;
-        float velX,velY,accX;
-        int homeCell,goal=-1,waypoint,searchCursor,sourceCursor,neutronTurn,cargoMaxRank=10,gatherMaxRank=10;
-        float age,delay,stall,holdIdleTime,gatherNeed;
-        bool working,restore,blocked,waiting,tripped,flushRequested,gatherSweep,mainWireless,jobSweepOnly;
+        Vector3 position,visPos,visVel,home;
+        float velX,velY,steerAx;
+        int homeCell,goal=-1,waypoint,routeRevision=-1,searchCursor,sourceCursor,neutronTurn,cargoMaxRank=10,gatherMaxRank=10;
+        float delay,stall,loiter,holdIdleTime,gatherNeed;
+        bool working,restore,blocked,waiting,tripped,flushRequested,gatherSweep,mainWireless,jobSweepOnly,visInit;
         readonly List<int> route=new List<int>();
         readonly Dictionary<Tag,float> sweepHold=new Dictionary<Tag,float>();
         readonly Dictionary<Tag,float[]> stockByRank=new Dictionary<Tag,float[]>();
@@ -72,6 +75,22 @@ namespace SingularitySupplier {
         }
 
         int Cell {get{return Grid.PosToCell(position);}}
+        internal Vector3 VisualPos {get{return view!=null?view.CurrentPos:(visInit?visPos:position);}}
+        // Analytic critically-damped 2D spring (exact, zero-overshoot, frame-rate independent).
+        internal static void SmoothDamp2D(ref Vector3 current,ref Vector3 velocity,Vector3 target,float smoothTime,float dt) {
+            if(dt<=0f)return;
+            if((target-current).sqrMagnitude>64f) { current=target; velocity=Vector3.zero; return; }
+            float omega=2f/Mathf.Max(0.008f,smoothTime);
+            float x=omega*dt;
+            float exp=1f/(1f+x+0.48f*x*x+0.235f*x*x*x);
+            float dx=current.x-target.x,dy=current.y-target.y;
+            float tx=(velocity.x+omega*dx)*dt,ty=(velocity.y+omega*dy)*dt;
+            velocity.x=(velocity.x-omega*tx)*exp;
+            velocity.y=(velocity.y-omega*ty)*exp;
+            current.x=target.x+(dx+tx)*exp;
+            current.y=target.y+(dy+ty)*exp;
+            current.z=target.z;
+        }
         internal float ConfiguredWatts {get{return watts;}}
         internal int ConfiguredNeutrons {get{return neutrons;}}
         internal int SourceCell(Pickupable p){return p.storage!=null?Grid.PosToCell(p.storage):p.GetCell();}
@@ -713,7 +732,7 @@ namespace SingularitySupplier {
             home=Point(origin)+new Vector3(0,1.501f,0);homeCell=Grid.PosToCell(home);
             position=new Vector3(savedX,savedY,home.z);
             if(!launched || !index.Open(Cell))position=home;
-            previous=position;
+            visPos=position;visVel=Vector3.zero;visInit=true;
             LoadHoldLists();
             restore=true;delay=(GetInstanceID()&7)*0.063f;
             if(!OrderLease.Supported)throw new InvalidOperationException("Incompatible FetchChore callbacks");
@@ -755,8 +774,14 @@ namespace SingularitySupplier {
                 if(pair.Key!=EnergyConsumer.PoweredFlag && !pair.Value)return false;
             return true;
         }
-        void Recharge(float dt,bool ready) {
-            if(operation.IsActive && consumer.IsPowered && consumer.IsConnected) {
+        double ResumeReserve() {
+            if(watts<=0f)return 0d;
+            double flightReserve=Balance.Total(0,6,tonnes);
+            double chargeWindow=watts*1.2;
+            return Math.Min(Balance.Capacity*0.12,Math.Max(flightReserve,chargeWindow));
+        }
+        void UpdateEnergyState(float dt,bool ready) {
+            if(dt>0f && operation.IsActive && consumer.IsPowered && consumer.IsConnected) {
                 joules=Math.Min(Balance.Capacity,joules+consumer.WattsUsed*dt);
             }
             if(unpaid>0){
@@ -765,6 +790,12 @@ namespace SingularitySupplier {
             consumer.BaseWattageRating=watts;
             bool charging=ready && watts>0 && operation.IsOperational && joules<Balance.Capacity-0.01;
             if(operation.IsActive!=charging)operation.SetActive(charging);
+            // Schmitt-trigger hysteresis prevents 5 Hz stop-start stutter when running near empty battery.
+            if(unpaid>0 || joules<=0) waiting=true;
+            else if(waiting) {
+                double reserve=ResumeReserve();
+                if(joules>=reserve || (!charging && joules>0)) waiting=false;
+            }
         }
         internal void Debit(double amount) {
             double paid=Math.Min(joules,amount);joules-=paid;unpaid+=amount-paid;
@@ -780,20 +811,22 @@ namespace SingularitySupplier {
             Unreserve();
             if(lease!=null)lease.Taken=false;
             lease=null;job=null;empty=null;source=null;requested=0;stall=0;
-            goal=-1;route.Clear();waypoint=0;leg=Leg.Idle;
+            goal=-1;route.Clear();waypoint=0;routeRevision=-1;leg=Leg.Idle;
             cargoItem=null;cargoTag=Tag.Invalid;cargoMass=0f;cargoMaxRank=10;
             cargoName=null;targetName=null;taskLabel=null;
             gatherSweep=false;mainWireless=false;jobSweepOnly=false;gatherMaxRank=10;gatherNeed=0f;
         }
         bool RouteTo(int cell,Leg next) {
-            if(!field.BuildSmooth(Cell,cell,index.Revision,route)){blocked=true;return false;}
-            blocked=false;goal=cell;waypoint=0;leg=next;return true;
+            int start=Cell;
+            if(!index.Open(start))start=homeCell;
+            if(!field.BuildSmooth(start,cell,index.Revision,route)){blocked=true;return false;}
+            blocked=false;goal=cell;waypoint=0;routeRevision=index.Revision;leg=next;loiter=0f;return true;
         }
         void Abort() {
             Release();
-            delay=0.35f;
+            delay=0.05f;
         }
-        bool AtHome(){return (position-home).sqrMagnitude<=0.0009f;}
+        bool AtHome(){return (position-home).sqrMagnitude<=HomeArriveRadius*HomeArriveRadius;}
         void Recover() {
             restore=false;
             holdIdleTime=0f;
@@ -982,9 +1015,14 @@ namespace SingularitySupplier {
             return false;
         }
         bool ValidGather() {
-            return source!=null && OrderLease.EligibleSource(source,gatherSweep,hold) && SourceCell(source)==goal;
+            return source!=null && OrderLease.EligibleSource(source,gatherSweep,hold,ticket>=0) && SourceCell(source)==goal;
+        }
+        bool TryDispatchNext(int parentWorld) {
+            if(!working || waiting || flushRequested || tonnes<=0f || joules<Balance.Total(0,0,tonnes))return false;
+            return !MainDeliversDirectly ? DispatchGather(parentWorld) : DispatchDirect(parentWorld);
         }
         void Gather(int parentWorld) {
+            int arrivedGoal=goal;
             Unreserve();
             if(!ValidGather() || hold==null || hold.RemainingCapacity()<=0.0005f){Abort();return;}
             var orders=index.Orders(parentWorld);
@@ -994,6 +1032,7 @@ namespace SingularitySupplier {
             if(gatherMaxRank<10) deficit=Math.Max(deficit,gatherNeed-FreeHoldMassForTag(sTag,gatherSweep,gatherMaxRank));
             float remainingTrip=tripTonnes*1000f;
             float takenPrimary=0f;
+            Vector3 fxOrigin=VisualPos;
             if(deficit>0.0005f) {
                 float cap=Math.Min(Math.Min(requested,deficit),hold.RemainingCapacity());
                 float kg=OrderLease.ClampScoop(source,cap);
@@ -1005,8 +1044,8 @@ namespace SingularitySupplier {
                     var chunk=source.Take(kg);
                     if(chunk!=null && chunk.PrimaryElement!=null && chunk.FetchTotalAmount>0.0005f) {
                         takenPrimary=chunk.FetchTotalAmount;
-                        TransferFx.SpawnBlackHoleGather(index.id,srcPos,position);
-                        Feedback.PopCollect(index.id,transform,position,chunk.gameObject,sTag,itemName,takenPrimary);
+                        TransferFx.SpawnBlackHoleGather(index.id,srcPos,fxOrigin);
+                        Feedback.PopCollect(index.id,transform,srcPos,chunk.gameObject,sTag,itemName,takenPrimary);
                         hold.Store(chunk.gameObject,true,false,false,false);
                         RecordHoldIn(sTag,srcRank,takenPrimary,wasSweep);
                         Debit(Balance.Gather(takenPrimary)*Balance.Rate(tripTonnes));
@@ -1018,14 +1057,20 @@ namespace SingularitySupplier {
             }
             // Gravitational multi-item siphon sweep: absorb additional nearby needed piles in one stop!
             float remBudget=Math.Max(0f,remainingTrip-takenPrimary);
-            GatherNearbyBatch(parentWorld,position,Cell,Balance.BlackHoleRange,Balance.BlackHoleMaxGatherBatch,remBudget,tripTonnes,true);
+            GatherNearbyBatch(parentWorld,fxOrigin,arrivedGoal>=0?arrivedGoal:Cell,Balance.BlackHoleRange,Balance.BlackHoleMaxGatherBatch,remBudget,tripTonnes,true);
             Release();
-            delay=0.05f;
             WakeOrbitingSatellites();
+            // Seamless fly-by chaining: immediately pick next target while preserving orbital momentum!
+            if(!TryDispatchNext(parentWorld)) {
+                loiter=HoverLoiterSeconds;
+                delay=0.20f;
+            }
         }
         void Collect(int parentWorld) {
+            int arrivedGoal=goal;
             Unreserve();
-            if(!ValidJob() || !OrderLease.Eligible(source,job,jobSweepOnly) || SourceCell(source)!=Cell){Abort();return;}
+            if(!ValidJob() || !OrderLease.Eligible(source,job,jobSweepOnly) || SourceCell(source)!=arrivedGoal ||
+               (position-Point(arrivedGoal)).sqrMagnitude>0.55f*0.55f){Abort();return;}
             float kg=OrderLease.Quantity(source,job,Math.Min(requested,OrderLease.Room(job.destination)));
             int to=Grid.PosToCell(job.destination);
             if(kg<=0 || !RouteTo(to,Leg.Deliver)){Abort();return;}
@@ -1036,6 +1081,7 @@ namespace SingularitySupplier {
             string kind=OrderLease.Kind(job);
             bool wasSweep=jobSweepOnly;
             Vector3 srcPos=Point(SourceCell(source));
+            Vector3 fxOrigin=VisualPos;
             var chunk=source.Take(kg);
             if(chunk==null || chunk.PrimaryElement==null || chunk.FetchTotalAmount<=0.0005f) {
                 if(chunk!=null && chunk.gameObject!=null && (chunk.storage==null || chunk.storage==hold) && !hold.items.Contains(chunk.gameObject))
@@ -1044,8 +1090,8 @@ namespace SingularitySupplier {
             }
             float actual=chunk.FetchTotalAmount;
             cargoItem=chunk.gameObject;cargoTag=itemTag;cargoMass=actual;cargoMaxRank=destMaxRank;cargoName=itemName;
-            TransferFx.SpawnBlackHoleGather(index.id,srcPos,position);
-            Feedback.PopCollect(index.id,transform,position,chunk.gameObject,itemTag,itemName,actual);
+            TransferFx.SpawnBlackHoleGather(index.id,srcPos,fxOrigin);
+            Feedback.PopCollect(index.id,transform,srcPos,chunk.gameObject,itemTag,itemName,actual);
             var stored=hold.Store(chunk.gameObject,true,false,false,false);
             if(stored!=null)cargoItem=stored;
             RecordHoldIn(itemTag,srcRank,actual,wasSweep);
@@ -1055,14 +1101,17 @@ namespace SingularitySupplier {
             // Also siphon additional nearby needed materials into hold while here!
             float remBudget=Math.Max(0f,tripTonnes*1000f-actual);
             if(remBudget>0.0005f) {
-                GatherNearbyBatch(parentWorld,position,Cell,Balance.BlackHoleRange,Balance.BlackHoleMaxGatherBatch,remBudget,tripTonnes,true);
+                GatherNearbyBatch(parentWorld,fxOrigin,arrivedGoal>=0?arrivedGoal:Cell,Balance.BlackHoleRange,Balance.BlackHoleMaxGatherBatch,remBudget,tripTonnes,true);
                 WakeOrbitingSatellites();
             }
         }
         void Deliver(int parentWorld) {
-            if(cargoMass<=0.0005f || job==null || job.destination==null || Grid.PosToCell(job.destination)!=Cell){Abort();return;}
+            int arrivedGoal=goal;
+            if(cargoMass<=0.0005f || job==null || job.destination==null || Grid.PosToCell(job.destination)!=arrivedGoal ||
+               (position-Point(arrivedGoal)).sqrMagnitude>0.55f*0.55f){Abort();return;}
             Transform destTf=job.destination.transform;
-            Vector3 destPos=Point(Cell);
+            Vector3 destPos=Point(arrivedGoal);
+            Vector3 fxOrigin=VisualPos;
             string dName=targetName??OrderLease.ObjectName(job.destination);
             bool wasSweep=jobSweepOnly;
             int maxRank=DestMaxSourceRank(job.destination);
@@ -1077,29 +1126,50 @@ namespace SingularitySupplier {
             if(!OrderLease.Deliver(job,lease,hold,extracted,delivered,cargoMass)){Abort();return;}
             RecordHoldOut(iTag,maxRank,delivered,wasSweep);
             Debit(Balance.Deliver()*Balance.Rate(rateT));
-            TransferFx.SpawnBlackHoleDeliver(index.id,position,destPos);
+            TransferFx.SpawnBlackHoleDeliver(index.id,fxOrigin,destPos);
             Feedback.PopDeliver(index.id,destTf,itemRef,iTag,iName,delivered,dName);
             RecordCompletion(tLabel,iName,delivered,dName);
             holdIdleTime=0f;
             cargoType=null;cargoGoal=-1;
             Release();
             // Simultaneous Black Hole gravitational multi-supply burst to nearby buildings!
-            DeliverNearbyBatch(parentWorld,position,Cell,Balance.BlackHoleRange,Balance.BlackHoleMaxDeliverBatch,rateT,true);
-            delay=0;
+            DeliverNearbyBatch(parentWorld,fxOrigin,arrivedGoal>=0?arrivedGoal:Cell,Balance.BlackHoleRange,Balance.BlackHoleMaxDeliverBatch,rateT,true);
+            if(!TryDispatchNext(parentWorld)) {
+                loiter=HoverLoiterSeconds;
+                delay=0.20f;
+            }
         }
         bool ValidJob() {
             if(leg==Leg.Empty)return OrderLease.CanEmpty(empty,lease) && Enabled(empty.choreType.Id) &&
                 Grid.PosToCell(empty.gameObject)==goal;
             bool sweepOnly;
             return job!=null && OrderLease.AllowsChore(job,Enabled,out sweepOnly) && OrderLease.Ready(job,lease) &&
-                (leg!=Leg.Collect || (source!=null && OrderLease.EligibleSource(source,jobSweepOnly,hold) && SourceCell(source)==goal));
+                (leg!=Leg.Collect || (source!=null && OrderLease.EligibleSource(source,jobSweepOnly,hold,ticket>=0) && SourceCell(source)==goal));
+        }
+        void CompleteArrival(int parentWorld) {
+            if(leg==Leg.Gather)Gather(parentWorld);
+            else if(leg==Leg.Collect)Collect(parentWorld);
+            else if(leg==Leg.Deliver)Deliver(parentWorld);
+            else if(leg==Leg.Empty) {
+                Transform tTf=empty!=null && empty.gameObject!=null?empty.gameObject.transform:null;
+                string bName=targetName??(tTf!=null?OrderLease.ObjectName(tTf):"");
+                if(OrderLease.Empty(empty,lease)) {
+                    Debit(Balance.Empty*Balance.Rate(tripTonnes));
+                    Feedback.PopEmpty(index.id,tTf,bName);
+                    RecordCompletion(Texts.Get("EMPTY"),bName,0f,"");
+                }
+                Release();
+                if(!TryDispatchNext(parentWorld)) { loiter=HoverLoiterSeconds; delay=0.20f; }
+            }
+            else if(leg==Leg.Return) { position=home; Release(); }
+            else if(leg==Leg.Flush) FinishFlush();
         }
         public void Sim200ms(float dt) {
             if(!Available)return;
             try {
                 if(syncPending)SyncSatellites();
                 bool ready=EnabledByBuilding();
-                Recharge(dt,ready);
+                UpdateEnergyState(0f,ready);
                 working=ready && tonnes>0 && OrderLease.Supported;
                 if(restore)Recover();
                 int parentWorld=gameObject.GetMyParentWorldId();
@@ -1115,9 +1185,13 @@ namespace SingularitySupplier {
                 }
 
                 if(leg==Leg.Gather) {
-                    if(!working || flushRequested || !ValidGather())Abort();
+                    if(!working || flushRequested || !ValidGather()) {
+                        Abort();
+                        TryDispatchNext(parentWorld);
+                    }
                 } else if(lease!=null && (!working || !ValidJob())) {
                     Abort();
+                    TryDispatchNext(parentWorld);
                 }
 
                 if(ready && tonnes==0) {
@@ -1131,7 +1205,6 @@ namespace SingularitySupplier {
                     return;
                 }
 
-                waiting=unpaid>0 || joules<=0;
                 if(waiting && (lease!=null || leg==Leg.Gather) && !operation.IsActive){
                     stall+=dt;
                     if(stall>=5)Abort();
@@ -1148,41 +1221,25 @@ namespace SingularitySupplier {
                 }
 
                 if(working && !waiting) {
-                    if(leg==Leg.Idle) {
+                    if(leg==Leg.Idle || leg==Leg.Return) {
                         bool shouldFlush=flushRequested || (hold!=null && hold.items.Count>0 && holdIdleTime>=IdleFlushSeconds);
                         if(shouldFlush) {
                             StartFlush();
                         } else {
                             delay-=dt;
-                            if(delay<=0) {
-                                delay=0.55f;
-                                bool dispatched=false;
-                                if(joules>=Balance.Total(0,0,tonnes)) {
-                                    if(!MainDeliversDirectly) dispatched=DispatchGather(parentWorld);
-                                    else dispatched=DispatchDirect(parentWorld);
-                                }
-                                if(!dispatched) {
-                                    if(!AtHome())RouteTo(homeCell,Leg.Return);
-                                    else position=home;
+                            if(delay<=0f) {
+                                delay=0.45f;
+                                if(TryDispatchNext(parentWorld)) { loiter=0f; }
+                            }
+                            if(leg==Leg.Idle) {
+                                if(AtHome()) {
+                                    position=home;loiter=0f;
+                                } else {
+                                    loiter-=dt;
+                                    if(loiter<=0f)RouteTo(homeCell,Leg.Return);
                                 }
                             }
                         }
-                    } else if(goal>=0 && waypoint>=route.Count && (position-GoalPosition()).sqrMagnitude<=0.0009f) {
-                        if(leg==Leg.Gather)Gather(parentWorld);
-                        else if(leg==Leg.Collect)Collect(parentWorld);
-                        else if(leg==Leg.Deliver)Deliver(parentWorld);
-                        else if(leg==Leg.Empty) {
-                            Transform tTf=empty!=null && empty.gameObject!=null?empty.gameObject.transform:null;
-                            string bName=targetName??(tTf!=null?OrderLease.ObjectName(tTf):"");
-                            if(OrderLease.Empty(empty,lease)) {
-                                Debit(Balance.Empty*Balance.Rate(tripTonnes));
-                                Feedback.PopEmpty(index.id,tTf,bName);
-                                RecordCompletion(Texts.Get("EMPTY"),bName,0f,"");
-                            }
-                            Release();delay=0;
-                        }
-                        else if(leg==Leg.Return) { position=home; Release(); }
-                        else if(leg==Leg.Flush) FinishFlush();
                     }
                 }
                 errorStreak=0;
@@ -1194,90 +1251,151 @@ namespace SingularitySupplier {
             }
         }
         Vector3 GoalPosition(){return (leg==Leg.Return || leg==Leg.Flush)?home:Point(goal);}
-        public void Sim33ms(float dt) {
+        public void SimEveryTick(float dt) {
             if(!Available)return;
-            try {Move(dt);} catch(Exception ex){StopDock("Movement",ex);}
+            try {
+                bool ready=EnabledByBuilding();
+                UpdateEnergyState(dt,ready);
+                Move(dt);
+            } catch(Exception ex){StopDock("Movement",ex);}
+        }
+        // Wall-safe projection keeps inertial cornering arcs from clipping into natural solid tiles.
+        Vector3 ClampOpenStep(Vector3 cur,Vector3 next,Vector3 fallback) {
+            int nc=Grid.PosToCell(next);
+            if(index.Open(nc))return next;
+            Vector3 sx=new Vector3(next.x,cur.y,cur.z);
+            if(index.Open(Grid.PosToCell(sx)))return sx;
+            Vector3 sy=new Vector3(cur.x,next.y,cur.z);
+            if(index.Open(Grid.PosToCell(sy)))return sy;
+            Vector3 toWp=fallback-cur;
+            float d=Mathf.Sqrt(toWp.x*toWp.x+toWp.y*toWp.y);
+            if(d>1e-4f) {
+                float s=Mathf.Min(d,Mathf.Sqrt((next.x-cur.x)*(next.x-cur.x)+(next.y-cur.y)*(next.y-cur.y)));
+                Vector3 pulled=new Vector3(cur.x+toWp.x/d*s,cur.y+toWp.y/d*s,cur.z);
+                if(index.Open(Grid.PosToCell(pulled)))return pulled;
+            }
+            return cur;
         }
         void Move(float dt) {
-            previous=position; age=0;
-            if(dt<=0)return;
-            float prevVx=velX;
-            bool freeZeroReturn=(leg==Leg.Flush || leg==Leg.Return) && tonnes==0;
-            bool canMove=working && goal>=0 && !tripped && !((unpaid>0 || joules<=0) && !freeZeroReturn);
+            if(dt<=0f)return;
+            bool freeZeroReturn=(leg==Leg.Flush || leg==Leg.Return) && tonnes==0f;
+            bool canMove=working && goal>=0 && !tripped && !(waiting && !freeZeroReturn);
             if(!canMove) {
-                float damp=Mathf.Exp(-14f*dt);
+                float prevVx=velX;
+                float damp=Mathf.Exp(-6.5f*dt);
                 velX*=damp; velY*=damp;
-                if(Mathf.Abs(velX)<0.02f)velX=0;
-                if(Mathf.Abs(velY)<0.02f)velY=0;
-                accX=(velX-prevVx)/dt;
+                if(Mathf.Abs(velX)<0.02f)velX=0f;
+                if(Mathf.Abs(velY)<0.02f)velY=0f;
+                steerAx=Mathf.Clamp((velX-prevVx)/dt,-Balance.Accel,Balance.Accel);
             } else {
-                if(waypoint<route.Count) {
+                // Only re-verify path when terrain actually changed (index.Revision) or somehow on closed cell.
+                if(waypoint<route.Count && (index.Revision!=routeRevision || !index.Open(Cell))) {
                     int targetCell=route[waypoint];
                     if(!field.LineOpen(Cell,targetCell)) {
-                        field.Invalidate();
                         if(!RouteTo(goal,leg)) { Abort(); goto TickSatellites; }
+                    } else {
+                        routeRevision=index.Revision;
                     }
                 }
+                // Pure-Pursuit waypoint advancement: smoothly transition around corners when clear.
+                while(waypoint<route.Count-1) {
+                    Vector3 wpPos=Point(route[waypoint]);
+                    float wdx=wpPos.x-position.x,wdy=wpPos.y-position.y;
+                    float wd2=wdx*wdx+wdy*wdy;
+                    if(wd2<0.62f*0.62f && field.LineOpen(Cell,route[waypoint+1])) { waypoint++; continue; }
+                    break;
+                }
                 bool finalLeg=waypoint>=route.Count-1;
-                Vector3 to=waypoint<route.Count?Point(route[waypoint]):GoalPosition();
-                if(waypoint<route.Count && route[waypoint]==goal)to=GoalPosition();
+                Vector3 goalPos=GoalPosition();
+                Vector3 to=finalLeg?goalPos:Point(route[waypoint]);
                 float dx=to.x-position.x,dy=to.y-position.y;
                 float dist=Mathf.Sqrt(dx*dx+dy*dy);
 
-                if(!finalLeg && dist<0.38f) {
-                    waypoint++;
-                    finalLeg=waypoint>=route.Count-1;
-                    to=waypoint<route.Count?Point(route[waypoint]):GoalPosition();
-                    if(waypoint<route.Count && route[waypoint]==goal)to=GoalPosition();
-                    dx=to.x-position.x;dy=to.y-position.y;
-                    dist=Mathf.Sqrt(dx*dx+dy*dy);
-                }
+                bool isTaskLeg=(leg==Leg.Gather || leg==Leg.Collect || leg==Leg.Deliver || leg==Leg.Empty);
+                float arriveR=isTaskLeg?TaskArriveRadius:HomeArriveRadius;
 
-                float desiredSpeed=Balance.Speed;
-                if(finalLeg) {
-                    desiredSpeed=Mathf.Min(Balance.Speed,Mathf.Sqrt(2f*Balance.Brake*dist));
-                    if(dist<0.25f)desiredSpeed=Mathf.Max(desiredSpeed,dist/dt);
+                // Pure-Pursuit carrot lookahead into next segment for silky circular corner arcs.
+                Vector3 steerTarget=to;
+                float cornerCap=Balance.Speed;
+                if(!finalLeg && waypoint+1<route.Count) {
+                    Vector3 nextPos=Point(route[waypoint+1]);
+                    float n1x=dx,n1y=dy;
+                    float n2x=nextPos.x-to.x,n2y=nextPos.y-to.y;
+                    float l2=Mathf.Sqrt(n2x*n2x+n2y*n2y);
+                    if(dist>1e-4f && l2>1e-4f) {
+                        float cosT=Mathf.Clamp((n1x*n2x+n1y*n2y)/(dist*l2),-1f,1f);
+                        // Gentle cornering speed modulation instead of stopping at waypoints.
+                        cornerCap=Balance.Speed*Mathf.Lerp(0.45f,1.0f,(cosT+1f)*0.5f);
+                        if(dist<1.1f && field.LineOpen(Cell,route[waypoint+1])) {
+                            float lead=Mathf.Min(l2,1.1f-dist);
+                            steerTarget=new Vector3(to.x+n2x/l2*lead,to.y+n2y/l2*lead,home.z);
+                        }
+                    }
                 }
-                float desiredVx=dist>1e-4f?dx/dist*desiredSpeed:0f;
-                float desiredVy=dist>1e-4f?dy/dist*desiredSpeed:0f;
+                float sdx=steerTarget.x-position.x,sdy=steerTarget.y-position.y;
+                float sdist=Mathf.Sqrt(sdx*sdx+sdy*sdy);
+
+                // Smooth C1 monotonic deceleration (NO speed jump at dist < 0.25!).
+                float desiredSpeed=cornerCap;
+                if(finalLeg) {
+                    if(isTaskLeg) {
+                        // Glide smoothly into gravitational capture radius while keeping orbital flow for chaining.
+                        desiredSpeed=Mathf.Min(Balance.Speed,Mathf.Max(2.6f,Mathf.Sqrt(2f*Balance.Brake*dist)));
+                    } else {
+                        // Silky docking deceleration to gentle hover at cradle.
+                        desiredSpeed=Mathf.Min(Balance.Speed,Mathf.Min(Mathf.Sqrt(2f*Balance.Brake*dist),dist*6.0f));
+                    }
+                }
+                float desiredVx=sdist>1e-4f?sdx/sdist*desiredSpeed:0f;
+                float desiredVy=sdist>1e-4f?sdy/sdist*desiredSpeed:0f;
                 float dvx=desiredVx-velX,dvy=desiredVy-velY;
                 float dvMag=Mathf.Sqrt(dvx*dvx+dvy*dvy);
                 float maxDv=Balance.Accel*dt;
+                float appliedDvx,appliedDvy;
                 if(dvMag>maxDv && dvMag>1e-5f) {
-                    velX+=dvx/dvMag*maxDv; velY+=dvy/dvMag*maxDv;
+                    appliedDvx=dvx/dvMag*maxDv; appliedDvy=dvy/dvMag*maxDv;
                 } else {
-                    velX=desiredVx; velY=desiredVy;
+                    appliedDvx=dvx; appliedDvy=dvy;
                 }
+                velX+=appliedDvx; velY+=appliedDvy;
+                steerAx=Mathf.Clamp(appliedDvx/dt,-Balance.Accel,Balance.Accel);
 
-                float factor=(leg==Leg.Return || leg==Leg.Flush)?tonnes:tripTonnes;
-                double cost=Balance.Travel(1)*Balance.Rate(factor);
-                float moveX=velX*dt,moveY=velY*dt;
-                float stepMag=Mathf.Sqrt(moveX*moveX+moveY*moveY);
-                if(cost>0) {
-                    float energyMax=(float)(joules/cost);
-                    if(stepMag>energyMax) {
-                        float scale=stepMag>1e-5f?energyMax/stepMag:0f;
-                        moveX*=scale; moveY*=scale; stepMag=energyMax;
-                        velX=moveX/dt; velY=moveY/dt;
+                Vector3 prevPos=position;
+                Vector3 nextPos2=new Vector3(position.x+velX*dt,position.y+velY*dt,home.z);
+                float stepDist=Vector3.Distance(prevPos,nextPos2);
+                bool arrived=false;
+                if(finalLeg && (dist<=arriveR || (stepDist>=dist && !isTaskLeg))) {
+                    if(!isTaskLeg) {
+                        position=goalPos;
+                        velX*=0.35f; velY*=0.35f;
+                    } else {
+                        position=ClampOpenStep(prevPos,nextPos2,to);
+                    }
+                    waypoint=route.Count;
+                    arrived=true;
+                } else {
+                    position=ClampOpenStep(prevPos,nextPos2,to);
+                    if((position-prevPos).sqrMagnitude<1e-8f && stepDist>0.005f) {
+                        if(!RouteTo(goal,leg)) { Abort(); goto TickSatellites; }
+                    } else if(finalLeg && (position-goalPos).sqrMagnitude<=arriveR*arriveR) {
+                        waypoint=route.Count;
+                        arrived=true;
                     }
                 }
-                if(finalLeg && stepMag>=dist) {
-                    position=to;
-                    velX=0f; velY=0f;
-                    if(waypoint<route.Count)waypoint=route.Count;
-                } else {
-                    position=new Vector3(position.x+moveX,position.y+moveY,home.z);
-                    if(waypoint<route.Count && (position-to).sqrMagnitude<0.0016f)waypoint++;
-                }
-                float traveled=Vector3.Distance(previous,position);
-                Debit(traveled*cost);
-                accX=(velX-prevVx)/dt;
+                float traveled=Vector3.Distance(prevPos,position);
+                float factor=(leg==Leg.Return || leg==Leg.Flush)?tonnes:tripTonnes;
+                double cost=Balance.Travel(1)*Balance.Rate(factor);
+                if(traveled>0f && cost>0d && !freeZeroReturn) Debit(traveled*cost);
                 launched=true;savedX=position.x;savedY=position.y;
+                if(arrived) {
+                    CompleteArrival(gameObject.GetMyParentWorldId());
+                }
             }
             TickSatellites:
             if(satellites!=null && !tripped) {
                 int activeCount=Math.Max(1,appliedNeutrons);
-                for(int i=0;i<satellites.Length;i++) satellites[i].Sim33ms(dt,activeCount);
+                int parentWorld=gameObject.GetMyParentWorldId();
+                for(int i=0;i<satellites.Length;i++) satellites[i].SimEveryTick(dt,activeCount,parentWorld);
             }
         }
         public void RenderEveryTick(float dt) {
@@ -1291,14 +1409,17 @@ namespace SingularitySupplier {
         }
         void RenderFlight(float dt) {
             bool paused=SpeedControlScreen.Instance!=null && SpeedControlScreen.Instance.IsPaused;
+            if(!visInit){visPos=position;visVel=Vector3.zero;visInit=true;}
+            float uDt=paused?0f:Mathf.Min(Time.unscaledDeltaTime,0.05f);
             if(!paused) {
-                age+=dt;
                 orbitPhase=(orbitPhase+dt*Balance.OrbitOmega)%(2f*Mathf.PI);
+                // Real-time critically-damped visual follower eliminates 1x/2x/3x sim-to-frame step aliasing.
+                SmoothDamp2D(ref visPos,ref visVel,position,0.042f,uDt);
             }
-            view.Render(Vector3.Lerp(previous,position,Mathf.Clamp01(age*30f)),velX,velY,accX,dt,paused);
+            view.Render(visPos,velX,velY,steerAx,dt,paused);
             if(satellites!=null) {
                 int activeCount=Math.Max(1,appliedNeutrons);
-                for(int i=0;i<satellites.Length;i++) satellites[i].RenderEveryTick(dt,paused,activeCount);
+                for(int i=0;i<satellites.Length;i++) satellites[i].RenderEveryTick(dt,uDt,paused,activeCount);
             }
         }
     }

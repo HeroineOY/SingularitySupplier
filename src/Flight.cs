@@ -103,10 +103,11 @@ namespace SingularitySupplier {
             if(root.activeSelf!=visible)root.SetActive(visible);
             if(!paused && dt>0) {
                 float step=Mathf.Min(dt,0.05f);
-                float alpha=1f-Mathf.Exp(-14f*step);
+                float alpha=1f-Mathf.Exp(-10f*step);
+                float accAlpha=1f-Mathf.Exp(-7.5f*step);
                 smoothVx+=alpha*(vx-smoothVx);
                 smoothVy+=alpha*(vy-smoothVy);
-                smoothAx+=alpha*(ax-smoothAx);
+                smoothAx+=accAlpha*(ax-smoothAx);
 
                 float speed=Mathf.Sqrt(smoothVx*smoothVx+smoothVy*smoothVy);
                 float speedFrac=Mathf.Clamp01(speed/Balance.Speed);
@@ -117,14 +118,14 @@ namespace SingularitySupplier {
 
                 // Classic flying saucer kinematics:
                 // - Gentle vertical hover float + micro-sway when hovering/idle
-                // - Forward pitch into horizontal velocity (-24 deg right, +24 deg left)
-                // - Thrust-vector acceleration kick & braking counter-flare (-14 deg * ax/Accel)
+                // - Forward pitch into horizontal velocity (-22 deg right, +22 deg left)
+                // - Bounded thrust-vector acceleration lean (-10 deg * ax/Accel)
                 // - Pure vertical climbs/dives remain level (0 deg) while disk compresses subtly
                 float hoverBlend=1f-Mathf.Clamp01(speed/1.8f);
                 float swayDeg=Mathf.Sin(hoverClock*1.25f)*1.9f*hoverBlend;
                 float velRatio=Mathf.Clamp(smoothVx/Balance.Speed,-1f,1f);
                 float accRatio=Mathf.Clamp(smoothAx/Balance.Accel,-1f,1f);
-                float targetRoll=Mathf.Clamp(-24f*velRatio-13f*accRatio+swayDeg,-Balance.MaxTilt,Balance.MaxTilt);
+                float targetRoll=Mathf.Clamp(-22f*velRatio-10f*accRatio+swayDeg,-Balance.MaxTilt,Balance.MaxTilt);
                 Balance.SaucerTilt(ref roll,ref rate,targetRoll,step);
 
                 float vyRatio=Mathf.Clamp(smoothVy/Balance.Speed,-1f,1f);
@@ -192,6 +193,7 @@ namespace SingularitySupplier {
             readonly int world,slotOffset;
             float clock,angle,lastAlpha=1f;
             int lastFrame=-1;
+            internal Vector3 CurrentPos { get { return go!=null?go.transform.position:Vector3.zero; } }
             internal NeutronView(int worldId,Vector3 pos,int index) {
                 world=worldId;slotOffset=index;
                 clock=(index*0.33f)%1f;

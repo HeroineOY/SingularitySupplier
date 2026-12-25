@@ -1,6 +1,11 @@
-# 奇点供应 · Singularity Supplier 1.5.1
+# 奇点供应 · Singularity Supplier 1.5.2
 
 [最新正式发布包（GitHub Releases）](https://github.com/HeroineOY/SingularitySupplier/releases/latest) · [稳定性审查与实机清单](STABILITY.md) · [开源协议 (MIT)](LICENSE)
+
+v1.5.2 根治黑洞“移动一下停顿一下”鬼畜抖动并全面升级飞行控制算法：
+- **根治自预留自取消死循环（最直接根因）**（[Orders.cs](src/Orders.cs) / [SupplyDock.cs](src/SupplyDock.cs) / [Neutrons.cs](src/Neutrons.cs)）：此前黑洞/中子星调用 `source.Reserve()` 预留整堆物资后，原版 `UnreservedFetchAmount` 立即归零，0.2 秒后 `ValidGather()` / `ValidJob()` 调用 `EligibleSource()` 误判为“已被他人占满”而反复 `Abort()`，造成“飞 0.2 s → 急停 → 0.5 s 后重接同一堆 → 再急停”的鬼畜死循环；现为己方已预留物品增加 `alreadyReserved` 校验分支（在途检查 `FetchTotalAmount > 0`，到点先 `Unreserve()` 再校验 `UnreservedFetchAmount`），彻底消除自冲突。
+- **60 sim Hz `ISimEveryTick` + 实时临界阻尼视觉跟随（`SmoothDamp2D`）**：取代原 `Sim33ms` + `Clamp01(age * 30f)` 插值（在 2×/3× 速或高刷屏下每帧饱和停顿），全帧率全倍速丝滑无顿挫，光束特效直接锚定渲染核心。
+- **Pure-Pursuit 前瞻过弯 + C¹ 平滑减速 + 飞掠无缝衔接**：删除终点 `dist < 0.25` 处 `dist / dt` 速度跳变毛刺，过弯按转向余弦平滑控速并防卡墙；到点当拍立即结算并保留动量无缝衔接下一任务；短暂空闲悬停 `1.2 s` 再返航，返航途中可随时拦截新单；仅地形 `Revision` 变化时重算路径；加入连续逐拍充电与施密特滞回电量缓冲，消除低电 5 Hz 走走停停；吸积盘倾角改用限幅转向加速度驱动，杜绝急停甩尾抖动。
 
 v1.5.1 严格对齐复制人可执行任务边界，根治绕过“允许人力操控”等越权供料 Bug：
 - **严守 `Automatable` 允许人力操控门禁**（[Orders.cs](src/Orders.cs) / [WorldIndex.cs](src/WorldIndex.cs)）：核验目标建筑 `FetchChore.automatable`、`destination.automatable` 与 `IsAllowedByAutomation` 前置条件（`AllowedByAutomation(false)`），未开启 **“允许人力操控”** 的**运输装载器 (`SolidConduitInbox`)** 等仅自动化建筑绝不再被直供；同步校验来源仓库 `Storage.automatable.GetAutomationOnly()`（对齐原生 `Pickupable.CouldBePickedUpByMinion`），未开启人力操控的**运输轨道存放器 (`SolidConduitOutbox`)** 亦绝不被偷取；飞行途中取消“允许人力操控”将在下一拍立即中止。

@@ -151,9 +151,9 @@ class Pickupable:Component {
     public Pickupable PrimaryElement;
     public bool IsEntombed;
     public object OnTake=new object();
-    public float FetchTotalAmount,MassPerUnit=1;
+    public float FetchTotalAmount,ReservedAmount,MassPerUnit=1;
     public List<ChoreType> allowedChoreTypes;
-    public float UnreservedFetchAmount{get{return FetchTotalAmount;}}
+    public float UnreservedFetchAmount{get{return FetchTotalAmount-ReservedAmount;}}
     public bool isChoreAllowedToPickup(ChoreType ct){return allowedChoreTypes==null || allowedChoreTypes.Contains(ct);}
     public T GetSMI<T>() where T:class {return null;}
     public Pickupable(float kg){gameObject.p=this;PrimaryElement=this;FetchTotalAmount=kg;}
@@ -315,6 +315,14 @@ class OrderChecks {
         var restricted=new Pickupable(100){allowedChoreTypes=new List<ChoreType>{Db.Get().ChoreTypes.Transport}};
         Check(!OrderLease.Matches(restricted,inboxOn),"Disallowed choreType must fail Matches");
         Check(OrderLease.Matches(restricted,new FetchChore{choreType=Db.Get().ChoreTypes.Transport}),"Allowed choreType must pass Matches");
+
+        // 8. Self-reserved source regression: reserving 100% of a pile sets UnreservedFetchAmount = 0.
+        //    Unreserved query must reject (don't steal), while self-reserved in-flight validation MUST pass!
+        var fullReserved=new Pickupable(250){ReservedAmount=250};
+        Check(!OrderLease.EligibleSource(fullReserved,false,null,false),"Other-reserved pile must reject");
+        Check(OrderLease.EligibleSource(fullReserved,false,null,true),"Self-reserved pile must stay valid in flight");
+        fullReserved.FetchTotalAmount=0f;
+        Check(!OrderLease.EligibleSource(fullReserved,false,null,true),"Depleted self-reserved pile must fail");
     }
     static void Main(){
         Check(OrderLease.Supported,"OrderLease reflection supported");

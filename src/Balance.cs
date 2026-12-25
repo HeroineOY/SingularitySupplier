@@ -27,11 +27,11 @@ namespace SingularitySupplier {
             angle=target+(d+s*dt)*e; velocity=(velocity-omega*s*dt)*e;
             if(target==0 && Math.Abs(angle)<0.001f && Math.Abs(velocity)<0.02f)angle=velocity=0;
         }
-        // Underdamped classic flying-saucer spring (smooth inertial banking & gentle settle).
+        // Smooth classic flying-saucer spring (gentle inertial banking without jittery rebound).
         public static void SaucerTilt(ref float angle,ref float velocity,float target,float dt) {
             if(dt<=0)return;
             if(dt>0.05f)dt=0.05f;
-            const float omega=10.5f, zeta=0.70f;
+            const float omega=9.5f, zeta=0.84f;
             float x=angle-target;
             float acc=-omega*omega*x-2f*zeta*omega*velocity;
             velocity+=acc*dt;

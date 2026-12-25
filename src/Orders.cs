@@ -194,9 +194,10 @@ namespace SingularitySupplier {
             bool sweepOnly=f!=null && (f.requiredTag==GameTags.Garbage || f.choreType==Db.Get().ChoreTypes.StorageFetch);
             return Eligible(p,f,sweepOnly);
         }
-        internal static bool EligibleSource(Pickupable p,bool sweep,Storage excludeHold) {
+        internal static bool EligibleSource(Pickupable p,bool sweep,Storage excludeHold,bool alreadyReserved=false) {
             if(p==null || p.KPrefabID==null || p.IsEntombed || p.PrimaryElement==null ||
-                p.UnreservedFetchAmount<=0 || p.storage==excludeHold)return false;
+                (alreadyReserved?p.FetchTotalAmount<=0.0005f:p.UnreservedFetchAmount<=0f) ||
+                (excludeHold!=null && p.storage==excludeHold))return false;
             var id=p.KPrefabID;
             if(sweep && !id.HasTag(GameTags.Garbage))return false;
             if(id.HasTag(GameTags.StoredPrivate)||id.HasTag(GameTags.Creatures.ReservedByCreature)||
