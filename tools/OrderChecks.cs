@@ -44,6 +44,12 @@ class Db {
     public Db ChoreTypes {get{return this;}}
     public static Db Get(){return inst;}
 }
+class GlobalChoreProvider {}
+class Automatable {
+    public bool automationOnly=true;
+    public bool GetAutomationOnly(){return automationOnly;}
+    public bool AllowedByAutomation(bool is_transfer_arm){return !automationOnly || is_transfer_arm;}
+}
 class Chore:Component {
     public class Precondition {
         public struct Context {}
@@ -59,7 +65,7 @@ class Chore:Component {
     public void AddPrecondition(Precondition p,object o){entries.Add(new Entry{condition=p,data=o});}
     public bool isNull,isComplete;
     public ChoreType choreType=new ChoreType{Id="BuildFetch",Name="BuildFetch"};
-    public object provider=new object(),driver,overrideTarget,target;
+    public object provider=new GlobalChoreProvider(),driver,overrideTarget,target;
     public bool IsValid(){if(gameObject==null)throw new Exception("Invalid target");return true;}
     public virtual void Cancel(string reason){provider=null;}
 }
@@ -88,6 +94,7 @@ class FetchChore:StandardChoreBase {
     public HashSet<Tag> tags=new HashSet<Tag>{material};
     public Tag requiredTag=new Tag(),tagsFirst;
     public Tag[] forbiddenTags=new Tag[0];
+    public Automatable automatable;
     public object fetcher;
     public Storage destination=new Storage();
     public float originalAmount=400,amount=400;
@@ -120,6 +127,7 @@ static class FetchManager {public static bool IsFetchablePickup(Pickupable p,Fet
 interface IUserControlledCapacity {bool ControlEnabled();bool WholeValues{get;}float UserMaxCapacity{get;}}
 class Storage:Component {
     public bool allowItemRemoval;
+    public Automatable automatable;
     public float capacity=10000000;
     public List<GameObject> items=new List<GameObject>();
     public Action onRemove,onStore;
@@ -144,7 +152,9 @@ class Pickupable:Component {
     public bool IsEntombed;
     public object OnTake=new object();
     public float FetchTotalAmount,MassPerUnit=1;
+    public List<ChoreType> allowedChoreTypes;
     public float UnreservedFetchAmount{get{return FetchTotalAmount;}}
+    public bool isChoreAllowedToPickup(ChoreType ct){return allowedChoreTypes==null || allowedChoreTypes.Contains(ct);}
     public T GetSMI<T>() where T:class {return null;}
     public Pickupable(float kg){gameObject.p=this;PrimaryElement=this;FetchTotalAmount=kg;}
     public Pickupable Take(float kg){FetchTotalAmount-=kg;return new Pickupable(kg);}
@@ -267,6 +277,44 @@ class OrderChecks {
         Check(OrderLease.AllowsChore(sweepBin,id=>id=="Transport",out sw) && sw,"Transport ON allows Sweep-Only bin");
         // Both OFF -> rejects both!
         Check(!OrderLease.AllowsChore(normalBin,id=>false,out sw) && !OrderLease.AllowsChore(sweepBin,id=>false,out sw),"Both OFF rejects storage");
+
+        // 7. Duplicant manual-use gating (SolidConduitInbox / SolidConduitOutbox Automatable,
+        //    non-GlobalChoreProvider rejection, and Pickupable.isChoreAllowedToPickup).
+        var autoOff=new Automatable{automationOnly=true};
+        var autoOn=new Automatable{automationOnly=false};
+        var inboxOff=new FetchChore{choreType=Db.Get().ChoreTypes.StorageFetch,automatable=autoOff};
+        inboxOff.destination.automatable=autoOff;
+        inboxOff.AddPrecondition(new Chore.Precondition{id="IsAllowedByAutomation"},autoOff);
+        Check(!OrderLease.Ready(inboxOff,null),"Conveyor Loader manual-off must be rejected");
+        var inboxDestOnly=new FetchChore{choreType=Db.Get().ChoreTypes.StorageFetch};
+        inboxDestOnly.destination.automatable=autoOff;
+        Check(!OrderLease.Ready(inboxDestOnly,null),"Dest automatable manual-off must be rejected");
+        var inboxPreOnly=new FetchChore{choreType=Db.Get().ChoreTypes.StorageFetch};
+        inboxPreOnly.AddPrecondition(new Chore.Precondition{id="IsAllowedByAutomation"},autoOff);
+        Check(!OrderLease.Ready(inboxPreOnly,null),"IsAllowedByAutomation precondition manual-off must be rejected");
+        var inboxOn=new FetchChore{choreType=Db.Get().ChoreTypes.StorageFetch,automatable=autoOn};
+        inboxOn.destination.automatable=autoOn;
+        inboxOn.AddPrecondition(new Chore.Precondition{id="IsAllowedByAutomation"},autoOn);
+        Check(OrderLease.Ready(inboxOn,null),"Conveyor Loader manual-on must be allowed");
+
+        // Source SolidConduitOutbox with manual use OFF must not be looted by Duplicant-equivalent supplier.
+        var outbox=new Storage{allowItemRemoval=true,automatable=autoOff};
+        var outItem=new Pickupable(200);
+        outbox.Store(outItem.gameObject,true,false,false,false);
+        Check(!OrderLease.Eligible(outItem,inboxOn,false),"Outbox manual-off Eligible must reject");
+        Check(!OrderLease.EligibleSource(outItem,false,null),"Outbox manual-off EligibleSource must reject");
+        outbox.automatable=autoOn;
+        Check(OrderLease.Eligible(outItem,inboxOn,false),"Outbox manual-on Eligible must allow");
+        Check(OrderLease.EligibleSource(outItem,false,null),"Outbox manual-on EligibleSource must allow");
+
+        // Private / non-GlobalChoreProvider chore must be rejected.
+        var privChore=new FetchChore{provider=new object()};
+        Check(!OrderLease.Ready(privChore,null),"Non-GlobalChoreProvider chore must be rejected");
+
+        // Chore-restricted pickupable (e.g. Blastshot) must be rejected by Matches when disallowed.
+        var restricted=new Pickupable(100){allowedChoreTypes=new List<ChoreType>{Db.Get().ChoreTypes.Transport}};
+        Check(!OrderLease.Matches(restricted,inboxOn),"Disallowed choreType must fail Matches");
+        Check(OrderLease.Matches(restricted,new FetchChore{choreType=Db.Get().ChoreTypes.Transport}),"Allowed choreType must pass Matches");
     }
     static void Main(){
         Check(OrderLease.Supported,"OrderLease reflection supported");

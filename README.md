@@ -1,6 +1,11 @@
-# 奇点供应 · Singularity Supplier 1.5.0
+# 奇点供应 · Singularity Supplier 1.5.1
 
 [最新正式发布包（GitHub Releases）](https://github.com/HeroineOY/SingularitySupplier/releases/latest) · [稳定性审查与实机清单](STABILITY.md) · [开源协议 (MIT)](LICENSE)
+
+v1.5.1 严格对齐复制人可执行任务边界，根治绕过“允许人力操控”等越权供料 Bug：
+- **严守 `Automatable` 允许人力操控门禁**（[Orders.cs](src/Orders.cs) / [WorldIndex.cs](src/WorldIndex.cs)）：核验目标建筑 `FetchChore.automatable`、`destination.automatable` 与 `IsAllowedByAutomation` 前置条件（`AllowedByAutomation(false)`），未开启 **“允许人力操控”** 的**运输装载器 (`SolidConduitInbox`)** 等仅自动化建筑绝不再被直供；同步校验来源仓库 `Storage.automatable.GetAutomationOnly()`（对齐原生 `Pickupable.CouldBePickedUpByMinion`），未开启人力操控的**运输轨道存放器 (`SolidConduitOutbox`)** 亦绝不被偷取；飞行途中取消“允许人力操控”将在下一拍立即中止。
+- **对齐全局任务池与物品权限**：`OrderLease.Live` 限定 `GlobalChoreProvider`，拒绝私有/非全局任务；`OrderLease.Matches` 补齐 `Pickupable.isChoreAllowedToPickup` 校验。
+- **共享虚空仓来源优先级分桶账本**（[SupplyDock.cs](src/SupplyDock.cs) / [Neutrons.cs](src/Neutrons.cs)）：按来源优先级（地面/忽略来源优先级为 `0`，基础优先级 `1–9`，黄警/联仓为 `10`）分桶记账并持久化，杜绝借共享仓将高优存储箱物料误送入同级或低优存储箱。
 
 v1.5.0 新增 **「存储材料」独立开关** 与 **黑洞/中子星独立多目标并发收供特效**：
 - **存储材料 (`StorageFetch`) 可选项**：侧栏新增“存储材料”（16 项正好排满 8×2 网格），支持向存储箱、智能存储箱、运输装载器、存储砖等直接补货；勾选“仅限清扫”的箱子仍归“搬运”控制，未勾存储材料时“搬运”仍照常清扫带清扫标记的杂物，并严格遵循原版优先级防同级箱乒乓。

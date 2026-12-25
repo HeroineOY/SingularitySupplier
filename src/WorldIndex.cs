@@ -130,7 +130,10 @@ namespace SingularitySupplier {
                 Gather(partition.fetchChoreLayer);
                 for(int i=0;i<buffer.Count;i++) {
                     var f=buffer[i].obj as FetchChore;
-                    if(f!=null && !f.isNull && !f.isComplete && f.destination!=null && IsHaulingType(f.choreType))
+                    if(f!=null && !f.isNull && !f.isComplete && f.destination!=null && f.provider is GlobalChoreProvider &&
+                       (f.automatable==null || !f.automatable.GetAutomationOnly()) &&
+                       (f.destination.automatable==null || !f.destination.automatable.GetAutomationOnly()) &&
+                       IsHaulingType(f.choreType))
                         orders.Add(f);
                 }
                 buffer.Clear();

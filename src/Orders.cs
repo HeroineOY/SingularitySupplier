@@ -59,11 +59,15 @@ namespace SingularitySupplier {
         internal static string ChoreTitle(Chore chore) {
             if(chore==null || chore.choreType==null)return "";
             var types=Db.Get().ChoreTypes;
-            if(chore.choreType==types.StorageFetch)return StripMarkup(types.Transport.Name);
+            var fetch=chore as FetchChore;
+            if((chore.choreType==types.StorageFetch || chore.choreType==types.Fetch) &&
+               fetch!=null && fetch.requiredTag==GameTags.Garbage)
+                return StripMarkup(types.Transport.Name);
             return StripMarkup(chore.choreType.Name);
         }
         internal static bool Matches(Pickupable pickup,FetchChore f) {
             if(pickup==null || pickup.KPrefabID==null || f==null)return false;
+            if(!pickup.isChoreAllowedToPickup(f.choreType))return false;
             var id=pickup.KPrefabID;
             if(f.criteria==FetchChore.MatchCriteria.MatchID ? !f.tags.Contains(id.PrefabTag) : !id.HasTag(f.tagsFirst))return false;
             // Storing the item clears the original sweep mark.
@@ -104,14 +108,19 @@ namespace SingularitySupplier {
             return enabled(f.choreType.Id);
         }
         static bool Live(Chore f) {
-            return f!=null && !f.isNull && !f.isComplete && f.provider!=null && f.choreType!=null &&
+            return f!=null && !f.isNull && !f.isComplete && f.provider is GlobalChoreProvider && f.choreType!=null &&
                    f.gameObject!=null && f.driver==null && f.overrideTarget==null;
         }
         public static bool Ready(Chore f,OrderLease owner) {
             if(!Live(f) || !f.IsValid())return false;
             var fetch=f as FetchChore;
-            if(fetch!=null && (fetch.destination==null || fetch.fetcher!=null ||
-               fetch.destination.IsFull() || !Positive(fetch.AmountWaitingToFetch())))return false;
+            if(fetch!=null) {
+                if(fetch.destination==null || fetch.fetcher!=null ||
+                   fetch.destination.IsFull() || !Positive(fetch.AmountWaitingToFetch()))return false;
+                // Strictly enforce Duplicant manual-use gating (e.g. Conveyor Loader "Allow Manual Use" off).
+                if((fetch.automatable!=null && fetch.automatable.GetAutomationOnly()) ||
+                   (fetch.destination.automatable!=null && fetch.destination.automatable.GetAutomationOnly()))return false;
+            }
             var cp=ChorePreconditions.instance;
             bool owned=owner==null;
             foreach(var p in f.GetPreconditions()) {
@@ -121,6 +130,8 @@ namespace SingularitySupplier {
                     if(gate!=owner && gate.Taken)return false;
                     if(gate==owner && gate.Taken)owned=true;
                 }
+                var auto=p.data as Automatable;
+                if(auto!=null && !auto.AllowedByAutomation(false))return false;
                 var op=p.data as Operational;
                 if(op!=null && ((id==cp.IsOperational.id && !op.IsOperational) ||
                     (id==cp.IsFunctional.id && !op.IsFunctional)))return false;
@@ -171,7 +182,8 @@ namespace SingularitySupplier {
             if(sweepOnly && !id.HasTag(GameTags.Garbage))return false;
             if(id.HasTag(GameTags.StoredPrivate)||id.HasTag(GameTags.Creatures.ReservedByCreature)||
                 id.HasTag(GameTags.Creature)||id.HasTag(GameTags.BaseMinion)||id.HasTag(GameTags.MarkedForMove))return false;
-            if(p.storage!=null && (!p.storage.allowItemRemoval || p.storage.GetComponent<SupplyDock>()!=null))return false;
+            if(p.storage!=null && (!p.storage.allowItemRemoval || p.storage.GetComponent<SupplyDock>()!=null ||
+                (p.storage.automatable!=null && p.storage.automatable.GetAutomationOnly())))return false;
             if(!FetchManager.IsFetchablePickup(p,f,f.destination))return false;
             var eq=p.GetComponent<Equippable>();
             if(eq!=null && eq.isEquipped)return false;
@@ -189,7 +201,8 @@ namespace SingularitySupplier {
             if(sweep && !id.HasTag(GameTags.Garbage))return false;
             if(id.HasTag(GameTags.StoredPrivate)||id.HasTag(GameTags.Creatures.ReservedByCreature)||
                 id.HasTag(GameTags.Creature)||id.HasTag(GameTags.BaseMinion)||id.HasTag(GameTags.MarkedForMove))return false;
-            if(p.storage!=null && (!p.storage.allowItemRemoval || p.storage.GetComponent<SupplyDock>()!=null))return false;
+            if(p.storage!=null && (!p.storage.allowItemRemoval || p.storage.GetComponent<SupplyDock>()!=null ||
+                (p.storage.automatable!=null && p.storage.automatable.GetAutomationOnly())))return false;
             var eq=p.GetComponent<Equippable>();
             if(eq!=null && eq.isEquipped)return false;
             var sm=p.GetSMI<FetchableMonitor.Instance>();
