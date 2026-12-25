@@ -1,0 +1,289 @@
+// Offline doubles for Orders.cs only. No Unity runtime, no game writes.
+// Mirrors native StandardChoreBase.End (skips onEnd when driver == null),
+// FetchOrder2._UnfetchedAmount accounting, SingleEntityReceptacle status callbacks,
+// non-onBegin chores (SuitLocker/BottleEmptier), and stale storage pointer after Remove.
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using SingularitySupplier;
+using UnityEngine;
+#pragma warning disable 0649
+namespace HarmonyLib {
+    static class AccessTools {
+        public static FieldInfo Field(Type t,string n){return t.GetField(n);}
+        public static MethodInfo Method(Type t,string n,Type[] p){return t.GetMethod(n,p);}
+    }
+}
+namespace UnityEngine {
+    class GameObject {
+        public Pickupable p;
+        public T GetComponent<T>() where T:class {return p as T;}
+    }
+    class Component {
+        public string name;
+        public GameObject gameObject=new GameObject();
+        public T GetComponent<T>() where T:class {return gameObject.GetComponent<T>();}
+    }
+}
+class Tag {
+    public bool IsValid;
+    public string ProperName(){return "";}
+}
+static class GameTags {
+    public static Tag Garbage,Stored,StoredPrivate,Creature,BaseMinion,MarkedForMove;
+    public static class Creatures {public static Tag ReservedByCreature;}
+}
+class ChoreType {public string Id,Name;}
+class Db {
+    static readonly Db inst=new Db();
+    public ChoreType StorageFetch=new ChoreType{Id="StorageFetch",Name="StorageFetch"};
+    public ChoreType EmptyStorage=new ChoreType{Id="EmptyStorage",Name="EmptyStorage"};
+    public ChoreType Transport=new ChoreType{Id="Transport",Name="Transport"};
+    public Db ChoreTypes {get{return this;}}
+    public static Db Get(){return inst;}
+}
+class Chore:Component {
+    public class Precondition {
+        public struct Context {}
+        public delegate bool Check(ref Context c,object o);
+        public string id,description;
+        public bool canExecuteOnAnyThread;
+        public int sortOrder;
+        public Check fn;
+    }
+    public class Entry {public Precondition condition;public object data;}
+    readonly List<Entry> entries=new List<Entry>();
+    public List<Entry> GetPreconditions(){return entries;}
+    public void AddPrecondition(Precondition p,object o){entries.Add(new Entry{condition=p,data=o});}
+    public bool isNull,isComplete;
+    public ChoreType choreType=new ChoreType{Id="BuildFetch",Name="BuildFetch"};
+    public object provider=new object(),driver,overrideTarget,target;
+    public bool IsValid(){if(gameObject==null)throw new Exception("Invalid target");return true;}
+    public virtual void Cancel(string reason){provider=null;}
+}
+class StandardChoreBase:Chore {
+    public Action<Chore> onBegin;
+    public Action<Chore> onEnd;
+    public Action<Chore> onComplete;
+    public int successes;
+    public override void Cancel(string reason) {
+        if(provider==null)return;
+        provider=null;
+        // Native StandardChoreBase.End returns immediately when driver == null (does NOT invoke onEnd!).
+        if(driver!=null && onEnd!=null)onEnd(this);
+    }
+    public void Succeed(string reason){
+        if(provider==null)throw new Exception("Stale success");
+        provider=null;
+        successes++;isComplete=true;
+        if(onComplete!=null)onComplete(this);
+    }
+}
+class FetchChore:StandardChoreBase {
+    public enum MatchCriteria { MatchID }
+    public MatchCriteria criteria;
+    public static Tag material=new Tag{IsValid=true};
+    public HashSet<Tag> tags=new HashSet<Tag>{material};
+    public Tag requiredTag=new Tag(),tagsFirst;
+    public Tag[] forbiddenTags=new Tag[0];
+    public object fetcher;
+    public Storage destination=new Storage();
+    public float originalAmount=400,amount=400;
+    public Pickupable fetchTarget;
+    public float AmountWaitingToFetch(){return fetcher==null?originalAmount:amount;}
+}
+class ChorePreconditions {
+    public static ChorePreconditions instance=new ChorePreconditions();
+    public Chore.Precondition IsOperational,IsFunctional;
+}
+class Operational {public bool IsOperational,IsFunctional;}
+class Deconstructable {public bool IsMarkedForDeconstruction(){return false;}}
+class BuildingEnabledButton {public bool IsEnabled,WaitingForDisable;}
+class Workable {
+    public object worker;
+    public int completed;
+    public void CompleteWork(object w){completed++;}
+}
+class DropAllWorkable:Workable {}
+class DropToUserCapacity:Workable {}
+class Dumpable:Workable {}
+class SupplyDock {}
+class Equippable {public bool isEquipped;}
+class KSelectable {public string GetName(){return "";}}
+class KPrefabID {public Tag PrefabTag=FetchChore.material;public bool HasTag(Tag t){return t==PrefabTag;}}
+class FetchableMonitor {
+    public class Instance {public Instance sm,forceUnfetchable;public bool Get(object o){return false;}}
+}
+static class FetchManager {public static bool IsFetchablePickup(Pickupable p,FetchChore f,Storage s){return true;}}
+interface IUserControlledCapacity {bool ControlEnabled();bool WholeValues{get;}float UserMaxCapacity{get;}}
+class Storage:Component {
+    public bool allowItemRemoval;
+    public float capacity=10000000;
+    public List<GameObject> items=new List<GameObject>();
+    public Action onRemove,onStore;
+    public float MassStored(){float kg=0;foreach(var obj in items)kg+=obj.p.FetchTotalAmount;return kg;}
+    public float RemainingCapacity(){return capacity-MassStored();}
+    public bool IsFull(){return RemainingCapacity()<=0;}
+    public void Remove(GameObject obj,bool transfer){
+        if(!items.Remove(obj))throw new Exception("Double remove");
+        if(onRemove!=null)onRemove();
+    }
+    public GameObject Store(GameObject obj,bool a,bool b,bool c,bool d){
+        if(items.Contains(obj))throw new Exception("Double store");
+        items.Add(obj);obj.p.storage=this;
+        if(onStore!=null)onStore();
+        return obj;
+    }
+}
+class Pickupable:Component {
+    public KPrefabID KPrefabID=new KPrefabID();
+    public Storage storage;
+    public Pickupable PrimaryElement;
+    public bool IsEntombed;
+    public object OnTake=new object();
+    public float FetchTotalAmount,MassPerUnit=1;
+    public float UnreservedFetchAmount{get{return FetchTotalAmount;}}
+    public T GetSMI<T>() where T:class {return null;}
+    public Pickupable(float kg){gameObject.p=this;PrimaryElement=this;FetchTotalAmount=kg;}
+    public Pickupable Take(float kg){FetchTotalAmount-=kg;return new Pickupable(kg);}
+}
+class OrderChecks {
+    readonly FetchChore f=new FetchChore();
+    readonly Storage hold=new Storage();
+    readonly Pickupable p;
+    readonly OrderLease gate;
+    readonly List<FetchChore> orderChores=new List<FetchChore>();
+    float unfetched;
+    int begins,reissued;
+    static void Check(bool ok,string what){if(!ok)throw new Exception(what);}
+    OrderChecks(float kg,bool nativeFetchOrder2=true){
+        gate=OrderLease.Claim(f);
+        p=new Pickupable(kg);
+        hold.Store(p.gameObject,true,false,false,false);
+        if(nativeFetchOrder2) {
+            orderChores.Add(f);
+            f.onBegin=delegate {
+                begins++;
+                unfetched+=f.originalAmount-f.amount;
+                Check(unfetched>=0 && unfetched<=f.originalAmount,"Native FetchOrder2 invariant");
+            };
+            f.onEnd=delegate {
+                if(!orderChores.Contains(f))return;
+                unfetched+=f.amount;
+                f.Cancel("FetchChore Redistribution");
+                orderChores.Remove(f);
+                if(unfetched>0){reissued++;}
+            };
+            f.onComplete=delegate { orderChores.Remove(f); };
+        }
+    }
+    bool Send(Pickupable item,float carried){
+        return OrderLease.Deliver(f,gate,hold,item,item.FetchTotalAmount,carried);
+    }
+    static void Interrupt(int stage) {
+        var t=new OrderChecks(600);
+        var part=OrderLease.ExtractForDelivery(t.hold,null,FetchChore.material,400,t.f);
+        var dest=t.f.destination;
+        switch(stage){
+            case 0:t.f.provider=null;break;
+            case 1:t.f.gameObject=null;break;
+            case 2:t.f.driver=new object();break;
+            case 3:t.gate.Taken=false;break;
+            case 4:t.f.onBegin+=delegate{t.f.Cancel("user");t.orderChores.Remove(t.f);};break;
+            case 5:t.f.onBegin+=delegate{dest.capacity=10;};break;
+            case 6:t.f.onBegin+=delegate{t.f.destination=null;};break;
+            case 7:t.f.onBegin+=delegate{throw new InvalidOperationException("Injected");};break;
+            case 8:t.f.GetPreconditions().Clear();break;
+            case 9:t.f.originalAmount=399;break;
+        }
+        try {Check(!t.Send(part,400),"Cancelled delivery");Check(stage!=7,"Callback did not run");}
+        catch(InvalidOperationException e){if(stage!=7 || e.Message!="Injected")throw;}
+        Check(t.hold.MassStored()==600 && dest.MassStored()==0 && t.f.successes==0,"Interrupted transfer "+stage);
+        // After FetchOrder2 onBegin ran and was interrupted (stages 5, 6, 7), onEnd must restore
+        // UnfetchedAmount == 400 and clear Chores so the building never deadlocks!
+        if(stage==5 || stage==6 || stage==7) {
+            Check(t.unfetched==400 && t.orderChores.Count==0 && t.reissued==1,"FetchOrder2 deadlock on stage "+stage);
+        }
+    }
+    static void CheckNonFetchOrder2() {
+        // 1. SingleEntityReceptacle: onBegin & onEnd refresh status item without cancelling chore.
+        var r=new OrderChecks(400,false);
+        int statusRefreshes=0;
+        r.f.onBegin=delegate{statusRefreshes++;r.f.destination.capacity=10;};
+        r.f.onEnd=delegate{statusRefreshes++;};
+        Check(!r.Send(r.p,400),"Receptacle interrupted");
+        Check(statusRefreshes==2 && r.f.provider!=null && r.f.amount==400 && r.f.fetchTarget==null && r.hold.MassStored()==400,"Receptacle chore preserved");
+
+        // 2. SuitLocker / BottleEmptier / Repairable: onBegin == null, onEnd == null.
+        var s=new OrderChecks(400,false);
+        s.hold.onRemove=delegate{s.f.destination.capacity=10;};
+        Check(!s.Send(s.p,400),"Null-onBegin interrupted");
+        Check(s.f.provider!=null && s.f.amount==400 && s.f.fetchTarget==null && s.hold.MassStored()==400,"Null-onBegin chore preserved");
+
+        // 3. EmptyStorage null safety + valid execution.
+        Check(!OrderLease.Empty(null,null),"Empty null guard");
+        var ec=new StandardChoreBase{choreType=Db.Get().ChoreTypes.EmptyStorage,target=new DropAllWorkable()};
+        var eg=OrderLease.Claim(ec);
+        Check(OrderLease.Empty(ec,eg) && ((Workable)ec.target).completed==1 && ec.successes==1,"Empty valid");
+
+        // 4. Shared Void Hold: 3 parallel wireless neutron deliveries from 1 bulk 4000 kg stack.
+        var sharedHold=new Storage();
+        var bulk=new Pickupable(4000);
+        sharedHold.Store(bulk.gameObject,true,false,false,false);
+        var chores=new FetchChore[]{new FetchChore(),new FetchChore(),new FetchChore()};
+        var gates=new OrderLease[3];
+        for(int i=0;i<3;i++) {
+            gates[i]=OrderLease.Claim(chores[i]);
+            var part=OrderLease.ExtractForDelivery(sharedHold,null,FetchChore.material,400,chores[i]);
+            Check(part!=null && part.FetchTotalAmount==400,"Wireless extract #"+i);
+            Check(OrderLease.Deliver(chores[i],gates[i],sharedHold,part,400,400),"Wireless deliver #"+i);
+            Check(chores[i].destination.MassStored()==400 && chores[i].successes==1,"Wireless dest #"+i);
+        }
+        Check(sharedHold.MassStored()==2800,"Wireless hold remainder 2800");
+
+        // 5. Non-splittable item skip in ExtractForDelivery + ClampScoop checks.
+        var nsHold=new Storage();
+        var big=new Pickupable(500){OnTake=null};
+        var small=new Pickupable(200){OnTake=null};
+        nsHold.Store(big.gameObject,true,false,false,false);
+        nsHold.Store(small.gameObject,true,false,false,false);
+        var nsChore=new FetchChore{originalAmount=300,amount=300};
+        var nsGate=OrderLease.Claim(nsChore);
+        var picked=OrderLease.ExtractForDelivery(nsHold,null,FetchChore.material,300,nsChore);
+        Check(picked==small && OrderLease.Deliver(nsChore,nsGate,nsHold,picked,200,300) && nsHold.MassStored()==500,"Non-splittable skip");
+        Check(OrderLease.ClampScoop(big,300)==0 && OrderLease.ClampScoop(big,500)==500 && OrderLease.ClampScoop(bulk,0)==0,"ClampScoop bounds");
+    }
+    static void Main(){
+        Check(OrderLease.Supported,"OrderLease reflection supported");
+        for(int stage=0;stage<10;stage++)Interrupt(stage);
+        var t=new OrderChecks(400);
+        t.hold.onRemove=delegate{t.f.Cancel("remove");};
+        Check(!t.Send(t.p,400) && t.hold.MassStored()==400 && t.f.successes==0 && t.unfetched==400 && t.orderChores.Count==0,"Cancel on Remove restores FetchOrder2");
+        t=new OrderChecks(400);
+        t.f.destination.onStore=delegate{t.f.Cancel("store");};
+        Check(t.Send(t.p,400) && t.hold.MassStored()==0 && t.f.destination.MassStored()==400 && t.f.successes==0,"Cancel on Store");
+        CheckNonFetchOrder2();
+        t=new OrderChecks(400.00006103515625f);
+        Check(!t.Send(t.p,401) && t.begins==0,"Overshoot reached native callback");
+        var part=OrderLease.ExtractForDelivery(t.hold,t.p.gameObject,FetchChore.material,401,t.f);
+        Check(part.FetchTotalAmount==400 && t.Send(part,401) && t.f.successes==1 && t.hold.MassStored()>0 && t.orderChores.Count==0,"400kg regression");
+        Check(t.f.destination.MassStored()+t.hold.MassStored()==400.00006103515625f,"Lost remainder");
+        foreach(float invalid in new float[]{0,-1,float.NaN,float.PositiveInfinity}){
+            t=new OrderChecks(invalid);
+            Check(!t.Send(t.p,400) && t.begins==0,"Invalid kg");
+        }
+        var rng=new Random(132);
+        for(int n=0;n<10000;n++){
+            float stock=rng.Next(1,80000)/8f,load=rng.Next(1,80000)/8f;
+            t=new OrderChecks(stock);
+            t.f.originalAmount=rng.Next(1,80000)/8f;
+            t.f.amount=t.f.originalAmount;
+            t.f.destination.capacity=rng.Next(1,80000)/8f;
+            float expected=Math.Min(Math.Min(stock,load),Math.Min(t.f.originalAmount,t.f.destination.capacity));
+            part=OrderLease.ExtractForDelivery(t.hold,null,FetchChore.material,load,t.f);
+            Check(part!=null && t.Send(part,load) && t.begins==1 && t.f.successes==1 && t.orderChores.Count==0,"Dispatch");
+            Check(t.f.destination.MassStored()==expected && t.hold.MassStored()+expected==stock,"Conservation");
+        }
+        Console.WriteLine("OK Orders.cs: 400 kg regression, 12 FetchOrder2/rollback cases, receptacle & null-onBegin preservation, EmptyStorage guards, 4 invalid masses, 10000 randomized transfers");
+    }
+}

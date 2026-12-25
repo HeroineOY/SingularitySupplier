@@ -1,0 +1,47 @@
+# Release archives & media (publish via GitHub Releases, never commit to source history)
+*.zip
+*.7z
+*.tar.gz
+*.mp4
+*.webm
+*.mov
+*.gif
+
+# Local compilation & verification scratch directory
+tools/work/
+
+# Compiled binaries & deterministic baked assets (rebuilt via build.ps1)
+SingularitySupplier/SingularitySupplier.dll
+SingularitySupplier/*.pdb
+SingularitySupplier/preview.png
+SingularitySupplier/art/
+SingularitySupplier/anim/
+
+# Generated preview outputs (keep only docked.png embedded in README.md)
+preview/*
+!preview/docked.png
+
+# Intermediate baked textures (keep only base master used by tools/render.ps1)
+textures/*
+!textures/black_hole.png
+
+# Historical source art drafts (keep only the 4 required Bake.cs masters + ART.md)
+source/*.png
+!source/dock.png
+!source/singularity_flow.png
+!source/horizon_121.png
+!source/neutron_pulsar.png
+
+# IDE, OS, and temp files
+.vs/
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.user
+*.suo
+*.log
+*.tmp
+*.bak
+Thumbs.db
+Desktop.ini
+.DS_Store

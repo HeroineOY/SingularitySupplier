@@ -1,0 +1,65 @@
+#!/bin/sh
+set -eu
+
+# Guardrails for SingularitySupplier public repository.
+# 1. Block forbidden binary / archive / game-file artifacts.
+# 2. Enforce 3 MB per-file limit (override with ALLOW_LARGE_FILES=1 if truly needed).
+# 3. Block accidental secrets in staged diffs.
+# 4. Ensure required mod metadata stays present.
+
+MAX_BYTES=3145728
+STAGED_FILES="$(git diff --cached --name-only --diff-filter=ACMR)"
+
+if [ -z "$STAGED_FILES" ]; then
+  exit 0
+fi
+
+FAILED=0
+
+while IFS= read -r file; do
+  [ -z "$file" ] && continue
+
+  case "$file" in
+    *.zip|*.7z|*.tar.gz|*.mp4|*.webm|*.mov|*.gif|*.dll|*.exe|*.pdb|tools/work/*|OxygenNotIncluded_Data/*)
+      echo "[pre-commit] ERROR: Forbidden artifact staged: $file" >&2
+      echo "  Release archives belong in GitHub Releases; binaries/previews are rebuilt by build.ps1." >&2
+      FAILED=1
+      continue
+      ;;
+  esac
+
+  if [ "${ALLOW_LARGE_FILES:-0}" != "1" ]; then
+    size="$(git cat-file -s ":$file" 2>/dev/null || echo 0)"
+    if [ "$size" -gt "$MAX_BYTES" ]; then
+      echo "[pre-commit] ERROR: Staged file exceeds 3 MB limit ($size bytes): $file" >&2
+      echo "  Keep large media/archives out of Git, or pass ALLOW_LARGE_FILES=1 if intentional." >&2
+      FAILED=1
+    fi
+  fi
+done <<EOF
+$STAGED_FILES
+EOF
+
+# Scan staged added lines for common credentials / private keys (excluding this hook file itself).
+SECRET_HITS="$(git diff --cached --unified=0 --diff-filter=ACMR -- . ':(exclude).githooks/pre-commit' \
+  | grep -E '^\+[^+]' \
+  | grep -En '(gho_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----)' || true)"
+
+if [ -n "$SECRET_HITS" ]; then
+  echo "[pre-commit] ERROR: Potential secret detected in staged changes:" >&2
+  echo "$SECRET_HITS" >&2
+  FAILED=1
+fi
+
+for meta in "SingularitySupplier/mod.yaml" "SingularitySupplier/mod_info.yaml"; do
+  if ! git cat-file -e ":$meta" 2>/dev/null; then
+    echo "[pre-commit] ERROR: Required metadata file missing from index: $meta" >&2
+    FAILED=1
+  fi
+done
+
+if [ "$FAILED" -ne 0 ]; then
+  exit 1
+fi
+
+exit 0

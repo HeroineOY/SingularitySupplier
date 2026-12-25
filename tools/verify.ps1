@@ -1,0 +1,22 @@
+param([switch]$Video,[switch]$Companion)
+$ErrorActionPreference = 'Stop'
+Push-Location (Split-Path $PSScriptRoot)
+try {
+    New-Item -ItemType Directory -Path tools\work -Force | Out-Null
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    & $csc /nologo /codepage:65001 /optimize+ /out:tools\work\OrderChecks.exe tools\OrderChecks.cs src\Orders.cs
+    if ($LASTEXITCODE) { throw 'Order test compilation failed' }
+    & .\tools\work\OrderChecks.exe
+    if ($LASTEXITCODE) { throw 'Order regression failed' }
+    $sources = @('src\Balance.cs','src\RouteField.cs','tools\LayerBake.cs','tools\Orbit.cs','tools\Sprite.cs',
+        'tools\Sheet.cs','tools\Preview.cs','tools\Verify.cs','tools\Companion.cs')
+    & $csc /nologo /codepage:65001 /utf8output /optimize+ /platform:x64 /main:Verify /r:System.Drawing.dll /out:tools\work\Verify.exe @sources
+    if ($LASTEXITCODE) { throw 'Compile failed' }
+    $options = @()
+    if ($Video) { $options+='--video' }
+    if ($Companion) { $options+='--companion' }
+    & .\tools\work\Verify.exe @options
+    if ($LASTEXITCODE) { throw 'Verification failed' }
+} finally {
+    Pop-Location
+}

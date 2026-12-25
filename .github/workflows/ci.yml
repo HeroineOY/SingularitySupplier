@@ -1,0 +1,51 @@
+name: Verify Mod Assets & Logic
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate mod metadata and translations
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $modYaml = Get-Content -Raw 'SingularitySupplier/mod.yaml'
+          $infoYaml = Get-Content -Raw 'SingularitySupplier/mod_info.yaml'
+          if ($modYaml -notmatch 'staticID:\s*SingularitySupplier') { throw 'Missing staticID in mod.yaml' }
+          if ($infoYaml -notmatch 'version:\s*\d+\.\d+\.\d+') { throw 'Invalid version in mod_info.yaml' }
+          if ($infoYaml -notmatch 'APIVersion:\s*2') { throw 'Invalid APIVersion in mod_info.yaml' }
+
+          $enKeys = @(Get-Content 'SingularitySupplier/translations/en.txt' | Where-Object { $_ -match '^[^#=\s]+=' } | ForEach-Object { ($_ -split '=', 2)[0].Trim() })
+          $zhKeys = @(Get-Content 'SingularitySupplier/translations/zh.txt' | Where-Object { $_ -match '^[^#=\s]+=' } | ForEach-Object { ($_ -split '=', 2)[0].Trim() })
+          $diff = Compare-Object -ReferenceObject ($enKeys | Sort-Object) -DifferenceObject ($zhKeys | Sort-Object)
+          if ($diff) {
+            $diff | Format-Table | Out-String | Write-Error
+            throw 'Translation key mismatch between en.txt and zh.txt'
+          }
+          Write-Host "OK: Metadata valid; translations match ($($enKeys.Count) keys)."
+
+      - name: Bake deterministic KAnim & sprite atlases from source masters
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path 'tools\work' -Force | Out-Null
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $csc /nologo /codepage:65001 /utf8output /optimize+ /warn:4 /platform:x64 /r:System.Drawing.dll `
+            /out:tools\work\Bake.exe tools\LayerBake.cs tools\Orbit.cs tools\Sprite.cs tools\Bake.cs src\Balance.cs
+          if ($LASTEXITCODE) { throw 'Bake.exe compilation failed' }
+          & .\tools\work\Bake.exe
+          if ($LASTEXITCODE) { throw 'Bake.exe execution failed' }
+
+      - name: Run OrderChecks & full asset/route verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pwsh -NoProfile -File tools/verify.ps1

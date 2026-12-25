@@ -1,0 +1,280 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using UnityEngine;
+
+namespace SingularitySupplier {
+    // A single gate per active native chore. Only the gate state is read by
+    // worker threads. Neither global chore collection nor dupe navigation is patched.
+    internal sealed class OrderLease {
+        const string GateId="SingularitySupplier.Assigned";
+        public volatile bool Taken;
+        static bool Free(ref Chore.Precondition.Context context,object data) {
+            return !((OrderLease)data).Taken;
+        }
+        static readonly Chore.Precondition Condition=new Chore.Precondition {
+            id=GateId,description="Singularity Supplier",fn=Free,canExecuteOnAnyThread=true,sortOrder=-1
+        };
+        public static OrderLease Claim(Chore order) {
+            foreach(var p in order.GetPreconditions()) if(p.condition.id==GateId) {
+                var gate=(OrderLease)p.data;
+                if(gate.Taken)return null;
+                gate.Taken=true;return gate;
+            }
+            var lease=new OrderLease{Taken=true};
+            order.AddPrecondition(Condition,lease);
+            return lease;
+        }
+        static readonly MethodInfo Succeed=AccessTools.Method(typeof(StandardChoreBase),"Succeed",new Type[]{typeof(string)});
+        static readonly FieldInfo Begin=AccessTools.Field(typeof(StandardChoreBase),"onBegin");
+        static readonly FieldInfo End=AccessTools.Field(typeof(StandardChoreBase),"onEnd");
+        static readonly object[] DeliverArgs=new object[]{"SingularityDelivery"};
+        static readonly object[] EmptyArgs=new object[]{"SingularityEmpty"};
+        internal static readonly bool Supported=Succeed!=null && Begin!=null && End!=null;
+        internal static string StripMarkup(string text) {
+            if(string.IsNullOrEmpty(text))return "";
+            if(text.IndexOf('<')<0)return text;
+            var sb=new System.Text.StringBuilder(text.Length);
+            bool inside=false;
+            for(int i=0;i<text.Length;i++) {
+                char c=text[i];
+                if(c=='<'){inside=true;continue;}
+                if(c=='>'){inside=false;continue;}
+                if(!inside)sb.Append(c);
+            }
+            return sb.ToString();
+        }
+        internal static string ObjectName(Component comp) {
+            if(comp==null)return "";
+            var sel=comp.GetComponent<KSelectable>();
+            if(sel!=null) {
+                string n=StripMarkup(sel.GetName());
+                if(!string.IsNullOrEmpty(n))return n;
+            }
+            var id=comp.GetComponent<KPrefabID>();
+            if(id!=null)return StripMarkup(id.PrefabTag.ProperName());
+            return comp.name;
+        }
+        internal static string ChoreTitle(Chore chore) {
+            if(chore==null || chore.choreType==null)return "";
+            var types=Db.Get().ChoreTypes;
+            if(chore.choreType==types.StorageFetch)return StripMarkup(types.Transport.Name);
+            return StripMarkup(chore.choreType.Name);
+        }
+        internal static bool Matches(Pickupable pickup,FetchChore f) {
+            if(pickup==null || pickup.KPrefabID==null || f==null)return false;
+            var id=pickup.KPrefabID;
+            if(f.criteria==FetchChore.MatchCriteria.MatchID ? !f.tags.Contains(id.PrefabTag) : !id.HasTag(f.tagsFirst))return false;
+            // Storing the item clears the original sweep mark.
+            if(f.requiredTag.IsValid && f.requiredTag!=GameTags.Garbage && !id.HasTag(f.requiredTag))return false;
+            foreach(var tag in f.forbiddenTags)if(tag!=GameTags.Stored && tag!=GameTags.StoredPrivate && id.HasTag(tag))return false;
+            return true;
+        }
+        // Sweeps are paired with a storage request by ClearableManager.
+        public static string Kind(FetchChore f) {
+            var types=Db.Get().ChoreTypes;
+            return f.choreType==types.StorageFetch?types.Transport.Id:f.choreType.Id;
+        }
+        static bool Live(Chore f) {
+            return f!=null && !f.isNull && !f.isComplete && f.provider!=null && f.choreType!=null &&
+                   f.gameObject!=null && f.driver==null && f.overrideTarget==null;
+        }
+        public static bool Ready(Chore f,OrderLease owner) {
+            if(!Live(f) || !f.IsValid())return false;
+            var fetch=f as FetchChore;
+            if(fetch!=null && (fetch.destination==null || fetch.fetcher!=null ||
+               fetch.destination.IsFull() || !Positive(fetch.AmountWaitingToFetch())))return false;
+            var cp=ChorePreconditions.instance;
+            bool owned=owner==null;
+            foreach(var p in f.GetPreconditions()) {
+                string id=p.condition.id;
+                if(id==GateId) {
+                    var gate=(OrderLease)p.data;
+                    if(gate!=owner && gate.Taken)return false;
+                    if(gate==owner && gate.Taken)owned=true;
+                }
+                var op=p.data as Operational;
+                if(op!=null && ((id==cp.IsOperational.id && !op.IsOperational) ||
+                    (id==cp.IsFunctional.id && !op.IsFunctional)))return false;
+                var decon=p.data as Deconstructable;
+                if(decon!=null && decon.IsMarkedForDeconstruction())return false;
+                var enabled=p.data as BuildingEnabledButton;
+                if(enabled!=null && (!enabled.IsEnabled || enabled.WaitingForDisable))return false;
+            }
+            return owned;
+        }
+        public static bool CanEmpty(Chore c,OrderLease owner) {
+            if(!Live(c) || c.choreType!=Db.Get().ChoreTypes.EmptyStorage || c is FetchChore)return false;
+            var work=c.target as Workable;
+            // Restrict instant completion to the vanilla storage actions that accept
+            // no worker. Story objects and skill-gated pipe operations share this ID.
+            return work!=null && work.worker==null && (work.GetType()==typeof(DropAllWorkable) ||
+                work.GetType()==typeof(DropToUserCapacity) || work.GetType()==typeof(Dumpable)) && Ready(c,owner);
+        }
+        public static bool Empty(Chore c,OrderLease owner) {
+            if(!CanEmpty(c,owner))return false;
+            var work=c.target as Workable;
+            if(work==null || work.worker!=null)return false;
+            var begin=Begin.GetValue(c) as Action<Chore>;
+            bool started=false;
+            if(begin!=null){started=true;begin(c);}
+            if(!Live(c) || work==null || work.worker!=null) {
+                if(started && c!=null && !c.isComplete) {
+                    var end=End.GetValue(c) as Action<Chore>;
+                    if(end!=null)end(c);
+                }
+                return false;
+            }
+            work.CompleteWork(null);
+            if(Live(c))Succeed.Invoke(c,EmptyArgs);
+            return true;
+        }
+        internal static float Room(Storage target) {
+            float kg=target.RemainingCapacity();
+            var cap=target.GetComponent<IUserControlledCapacity>();
+            if(cap!=null && cap.ControlEnabled() && !cap.WholeValues)
+                kg=Math.Min(kg,cap.UserMaxCapacity-target.MassStored());
+            return kg;
+        }
+        internal static bool Eligible(Pickupable p,FetchChore f) {
+            if(p==null || p.KPrefabID==null || p.IsEntombed || p.PrimaryElement==null ||
+                p.UnreservedFetchAmount<=0 || p.storage==f.destination)return false;
+            var id=p.KPrefabID;
+            if(f.choreType==Db.Get().ChoreTypes.StorageFetch && !id.HasTag(GameTags.Garbage))return false;
+            if(id.HasTag(GameTags.StoredPrivate)||id.HasTag(GameTags.Creatures.ReservedByCreature)||
+                id.HasTag(GameTags.Creature)||id.HasTag(GameTags.BaseMinion)||id.HasTag(GameTags.MarkedForMove))return false;
+            if(p.storage!=null && (!p.storage.allowItemRemoval || p.storage.GetComponent<SupplyDock>()!=null))return false;
+            if(!FetchManager.IsFetchablePickup(p,f,f.destination))return false;
+            var eq=p.GetComponent<Equippable>();
+            if(eq!=null && eq.isEquipped)return false;
+            var sm=p.GetSMI<FetchableMonitor.Instance>();
+            return sm==null || !sm.sm.forceUnfetchable.Get(sm);
+        }
+        internal static bool EligibleSource(Pickupable p,bool sweep,Storage excludeHold) {
+            if(p==null || p.KPrefabID==null || p.IsEntombed || p.PrimaryElement==null ||
+                p.UnreservedFetchAmount<=0 || p.storage==excludeHold)return false;
+            var id=p.KPrefabID;
+            if(sweep && !id.HasTag(GameTags.Garbage))return false;
+            if(id.HasTag(GameTags.StoredPrivate)||id.HasTag(GameTags.Creatures.ReservedByCreature)||
+                id.HasTag(GameTags.Creature)||id.HasTag(GameTags.BaseMinion)||id.HasTag(GameTags.MarkedForMove))return false;
+            if(p.storage!=null && (!p.storage.allowItemRemoval || p.storage.GetComponent<SupplyDock>()!=null))return false;
+            var eq=p.GetComponent<Equippable>();
+            if(eq!=null && eq.isEquipped)return false;
+            var sm=p.GetSMI<FetchableMonitor.Instance>();
+            return sm==null || !sm.sm.forceUnfetchable.Get(sm);
+        }
+        static bool Positive(float kg) { return kg>0 && !float.IsInfinity(kg); }
+        internal static float ClampScoop(Pickupable p,float maxKg) {
+            if(p==null || p.PrimaryElement==null || !Positive(maxKg))return 0f;
+            float amount=Math.Min(maxKg,p.UnreservedFetchAmount);
+            float unit=p.PrimaryElement.MassPerUnit;
+            if(unit>0 && unit!=1 && amount<p.FetchTotalAmount)amount=(float)Math.Floor(amount/unit)*unit;
+            if(!Positive(amount) || !Positive(unit) || !Positive(p.FetchTotalAmount) || amount<=0.0005f ||
+                (p.OnTake==null && amount<p.FetchTotalAmount))return 0f;
+            return amount;
+        }
+        internal static float Quantity(Pickupable p,FetchChore f,float kg) {
+            float limit=Math.Min(f.AmountWaitingToFetch(),f.originalAmount);
+            float amount=Math.Min(Math.Min(kg,p.UnreservedFetchAmount),limit);
+            float unit=p.PrimaryElement.MassPerUnit;
+            if(unit>0 && unit!=1 && amount<p.FetchTotalAmount)amount=(float)Math.Floor(amount/unit)*unit;
+            if(!Positive(amount) || !Positive(unit) || !Positive(p.FetchTotalAmount) ||
+                (p.OnTake==null && amount<p.FetchTotalAmount))return 0;
+            return amount;
+        }
+        // Safely extract exact cargo mass from shared hold even if Storage.Store merged stacks
+        // from concurrent black-hole / neutron-star workers.
+        internal static Pickupable ExtractForDelivery(Storage hold,GameObject preferred,Tag cargoTag,float maxMass,FetchChore order) {
+            if(hold==null || !Live(order) || order.destination==null || !Positive(maxMass))return null;
+            float room=Math.Min(Math.Min(Room(order.destination),order.AmountWaitingToFetch()),order.originalAmount);
+            if(room<=0.0005f)return null;
+            float cap=Math.Min(maxMass,room);
+            Pickupable cand=null;
+            if(preferred!=null && hold.items.Contains(preferred)) {
+                var p=preferred.GetComponent<Pickupable>();
+                if(p!=null && p.PrimaryElement!=null && Positive(p.FetchTotalAmount) && Matches(p,order) &&
+                   (p.OnTake!=null || p.FetchTotalAmount<=cap+0.0001f))cand=p;
+            }
+            if(cand==null) {
+                for(int i=0;i<hold.items.Count;i++) {
+                    var go=hold.items[i]; if(go==null)continue;
+                    var p=go.GetComponent<Pickupable>();
+                    if(p==null || p.KPrefabID==null || p.PrimaryElement==null || !Positive(p.FetchTotalAmount))continue;
+                    if(cargoTag.IsValid && p.KPrefabID.PrefabTag!=cargoTag)continue;
+                    if(!Matches(p,order))continue;
+                    if(p.OnTake==null && p.FetchTotalAmount>cap+0.0001f)continue;
+                    cand=p;break;
+                }
+            }
+            if(cand==null)return null;
+            float want=Math.Min(cap,cand.FetchTotalAmount);
+            float unit=cand.PrimaryElement.MassPerUnit;
+            if(unit>0f && unit!=1f && want<cand.FetchTotalAmount)want=(float)Math.Floor(want/unit)*unit;
+            if(!Positive(want) || !Positive(unit) || want<=0.0005f)return null;
+            if(want<cand.FetchTotalAmount) {
+                if(cand.OnTake==null)return null;
+                return cand.Take(want);
+            }
+            return cand;
+        }
+        // Take, onBegin, Remove and Store can all invoke other mods synchronously.
+        // StandardChoreBase.End skips onEnd when driver == null, so rollbacks after
+        // onBegin must invoke onEnd directly (restoring FetchOrder2._UnfetchedAmount)
+        // without killing healthy chores whose onBegin was null or non-FetchOrder2.
+        internal static bool Deliver(FetchChore order,OrderLease owner,Storage hold,Pickupable pickup,float kg,float carried) {
+            if(hold==null || pickup==null)return false;
+            var item=pickup.gameObject;
+            bool started=false,handedOff=false,mutated=false;
+            float prevAmount=0f;
+            Pickupable prevTarget=null;
+            try {
+                if(owner==null || order==null || !Ready(order,owner) || !Matches(pickup,order) ||
+                   pickup.PrimaryElement==null || (pickup.storage!=null && pickup.storage!=hold))return false;
+                Storage dest=order.destination;
+                float limit=Math.Min(carried,Math.Min(Room(dest),Math.Min(order.originalAmount,order.AmountWaitingToFetch())));
+                if(dest==hold || !Positive(kg) || !Positive(limit) || kg>limit || kg!=pickup.FetchTotalAmount)return false;
+                var begin=Begin.GetValue(order) as Action<Chore>;
+                prevAmount=order.amount;
+                prevTarget=order.fetchTarget;
+                mutated=true;
+                order.amount=kg;
+                order.fetchTarget=pickup;
+                if(!Live(order) || dest==null || pickup==null || order.amount!=kg || !(kg<=order.originalAmount))return false;
+                if(begin!=null){started=true;begin(order);}
+                if(!Live(order) || dest==null || hold==null || pickup==null || item==null)return false;
+                if(pickup.storage!=null && pickup.storage!=hold)return false;
+                if(hold.items.Contains(item))hold.Remove(item,true);
+                // Storage.Remove removes the list entry but may leave pickup.storage set until Store.
+                if(!Live(order) || dest==null || hold==null || pickup==null || item==null ||
+                   (pickup.storage!=null && pickup.storage!=hold) || hold.items.Contains(item) ||
+                   order.destination!=dest || pickup.PrimaryElement==null || kg!=pickup.FetchTotalAmount ||
+                   !(kg<=Room(dest)))return false;
+                handedOff=true;
+                var stored=dest.Store(item,true,false,true,false);
+                if(Live(order) && dest!=null) {
+                    if(stored!=null)order.fetchTarget=stored.GetComponent<Pickupable>();
+                    if(Live(order))Succeed.Invoke(order,DeliverArgs);
+                }
+                return true;
+            } finally {
+                if(!handedOff) {
+                    try {
+                        if(started && order!=null && !order.isComplete) {
+                            var end=End.GetValue(order) as Action<Chore>;
+                            if(end!=null) end(order);
+                            else if(Live(order)) order.Cancel("SingularityDeliveryInterrupted");
+                        }
+                        if(mutated && Live(order)) {
+                            order.amount=prevAmount;
+                            order.fetchTarget=prevTarget;
+                        }
+                    } finally {
+                        if(hold!=null && pickup!=null && item!=null && (pickup.storage==null || pickup.storage==hold) && !hold.items.Contains(item))
+                            hold.Store(item,true,false,false,false);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,33 @@
+# Default text handling: normalize to LF in repository
+* text=auto eol=lf
+
+# Explicit source & config files
+*.cs text eol=lf
+*.ps1 text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+*.html text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Git hooks must stay LF so Git Bash executes them cleanly on Windows
+.githooks/* text eol=lf
+
+# Windows batch scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.bytes binary
+*.dll binary
+*.exe binary
+*.zip binary
+*.mp4 binary

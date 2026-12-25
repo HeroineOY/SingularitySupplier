@@ -1,0 +1,106 @@
+# 奇点供应 · Singularity Supplier 1.4.1
+
+[最新正式发布包（GitHub Releases）](https://github.com/HeroineOY/SingularitySupplier/releases/latest) · [稳定性审查与实机清单](STABILITY.md) · [开源协议 (MIT)](LICENSE)
+
+v1.4.1 依实机截图收紧并根治 [LensWarp.cs](src/LensWarp.cs) 三处视觉瑕疵：外缘从 `0.58` 格收缩至紧贴光子环的 **`0.40` 格**（光子环外仅留 `0.114` 格单层窄环）；将 `EinsteinR` 调回光子环内（`0.256 < 0.286`）消除中间黑边断层；材质切换为原生不透明 `Unlit/Texture`（`renderQueue = 2990`、顺时针正面绕序）并改用 `overlayCamera.WorldToViewportPoint` 对齐屏幕 UV，彻底消除外缘暗色切边。
+
+v1.4.0 全面升级为 **母舰黑洞集货仓 + 中子星无线配送车队** 架构，并彻底解决多星饿死问题：
+- **轮询并发派单**：中子星每拍轮转起手编号、单拍并发新派上限扩至 3 颗、激活 0.05 s 即刻响应，并为每条订单独立限制扫物预算（256），杜绝缺料高优单饿死后续订单或高编号伴星。
+- **黑洞按需批量集货**：默认模式下黑洞专职汇总活跃供应单总缺口，一趟按载重上限批量吸入内部虚空仓并立即唤醒全部绕行中子星；侧栏可开关 **“主黑洞配送”**（0 颗中子星时自动兜底启用），并支持原版复制设置。
+- **中子星优先无线提取 + 缺料回退**：仓内有匹配余料时中子星通过实时虚拟预留账本直接无线飞往目标交付（仅计飞行+交付耗电，无需取货往返）；仓内无货时自动回退去世界取货；清扫与普通存货分账防误送。
+- **15 s 热缓存 + 手动吐出**：余料保留 15 秒供后续同类订单秒发，持续空闲则黑洞自动回座吐出未预留存货；侧栏实时显示仓内总重并提供 **“吐出仓料”** 按钮（载重设 0 或拆基座立即全吐）。
+
+v1.3.4 依据真实施瓦西引力透镜光学重设计 [LensWarp.cs](src/LensWarp.cs)：范围从旧版过大的 `0.46–1.68` 格收缩至紧贴光子环外一圈（`0.19–0.58` 格，面积减少 **88%**，完全收在吸积盘 `0.75` 格翼展内）；修正反号凹透镜偏折为真实外凸施瓦西偏折（`r_src = r - (rE^2/r)*((R_out-r)/(R_out-rE))^2`，`rE = 0.305` 格紧贴 `0.286` 格光子环外缘）；改为 `100%` 不透明替换消除半透重影与人工漩涡，以 `64×16` 预计算 `C¹` 零接缝极坐标网格 + 静止脏检查实现 `< 0.01 ms`/帧超低开销。
+
+v1.3.3 经 IL 深度复查并补修多项核心隐患：交付中断时直接回调 `StandardChoreBase.onEnd`（修复 `driver == null` 下 `FetchOrder2` 潜在死锁）并保全 `SingleEntityReceptacle`/`SuitLocker`/`BottleEmptier` 等单次任务；黑洞、中子星与背景引力透镜迁至 `PlaceWithDepth` 图层由 `overlayCamera` + `LateUpdate` 渲染，彻底消除 `_LitTex` 自反馈拖影与 1 帧镜头滞后；同步修复 `Empty` 空引用防护、暂停调星重叠、跨星锚定按钮刷新、取货合堆引用及 40,000 t 共享仓上限。
+
+v1.3.2 根治日志定位的浮点交付崩溃（`FetchOrder error: _UnfetchedAmount >= 0`）、拆分 `216 × 216` 独立建造菜单 `ui` 图标修复溢出、修复搬运重量 `{10:0} kg` 格式错误、新增零额外显存背景引力透镜（[LensWarp.cs](src/LensWarp.cs)）并合入蓝白脉冲中子星 16 帧图集。
+
+[基座合成](preview/docked.png) · [水平姿态](preview/level.png) · [转向对照](preview/bank.png) · [中子星母图](source/neutron_pulsar.png) · [可部署目录](SingularitySupplier/)
+
+![基座与奇点](preview/docked.png)
+
+## 本版画面
+
+- 蓝白中子星沿用黑洞的深紫描边和弧形高光。星核、磁场弧和双极喷流在 16 帧内分别明灭。[单星](preview/companion.png) · [三星](preview/companion_three.png) · [停靠](preview/companion_docked.png) · [两圈环绕视频](preview/companion.mp4) · [透明贴图](textures/ink/neutron.png) · [美术包](preview/Neutron-Art.zip) · [制作记录](source/ART.md)。运行 `pwsh -NoProfile -File tools/verify.ps1 -Companion` 可重建离线预览。
+- 参考 [NASA 的吸积盘模拟](https://science.nasa.gov/svs/black-hole-accretion-disk-visualization/)，把远侧盘面向上弯曲、下方形成压缩亮弧的视觉关系用于[新盘面](source/singularity_flow.png)。保留弧面亮斑、细流线与最外侧手绘描边，去掉内外弧之间的深色隔线。图集仍使用左右对称的美术设计。
+- 以黑色视界直径为 1，水平姿态下主体宽 729 px（占 1.5 格），[视界](source/horizon_121.png)直径 202 px，单侧约 263.5 px，比例 **1.304**，顶部外半径约为视界半径的 **1.376** 倍。
+- 后盘与透镜弧 [lens](textures/ink/lens.png)、独立直立视界 [horizon](textures/ink/horizon.png)、前盘 [disk](textures/ink/disk.png) 各自拥有独立 Unity 子对象和 SpriteRenderer，原始分件合图误差为 **0**，运行时 `HorizonScale = 0.966`。前后盘随飞碟物理倾角（最大 ±30°）共轴倾斜与动态伸缩，视界保持直立纯黑并独立做光子环明暗变化，遮挡区由无遮挡上弧镜像补齐。
+- [Bake.cs](tools/Bake.cs) 复用 2A 的 Orbit 和 Sprite，循环流光预烘焙为 4 列 × 8 行直通 Alpha 图集，共享内置 `Sprites/Default` 材质。单帧后盘 752 × 288、视界 240 × 240、前盘 752 × 112；运行时流光随飞行速度在 14–28 fps 间动态响应。
+- [基座母图](source/dock.png) 保持 3 × 3 后期克莱手绘风格；[生成记录](source/ART.md) 与 [早期阶段记录](HISTORY.md) 保留存档。
+
+## 构建与自检
+
+在项目根目录运行以下命令。构建使用 Windows .NET Framework 的 csc.exe，只读引用 `..\..\OxygenNotIncluded_Data\Managed`。首条命令生成 DLL、KAnim 和图集，第二条读回产物并输出校验图。第三条包含相同的测试，并通过 FFmpeg 重建 MP4。
+
+```powershell
+pwsh -NoProfile -File build.ps1
+pwsh -NoProfile -File tools/verify.ps1
+pwsh -NoProfile -File tools/verify.ps1 -Video
+```
+
+只改逻辑时可给构建命令加 `-SkipArt`。输出目录 [SingularitySupplier/](SingularitySupplier/) 含 DLL、两份 YAML、基座资源、图集、宽度和中英文文本。压缩包顶层为同名文件夹，部署位置为 `%USERPROFILE%\Documents\Klei\OxygenNotIncluded\mods\Local\SingularitySupplier\`。安装时应让 mod.yaml 位于该文件夹的第一层。
+
+本轮编译 0 错误。校验读回 BILD 10 与 ANIM 5 的 2 个符号和 8 个片段，三套图集各 32 帧透明度稳定，边界留白通过。按 1° 间隔检查 −30° 至 +30°，另按 5° 间隔测试 7 种加速伸缩、升降偏移和视界呼吸状态，中心半径 118 px 内最小 Alpha 为 **255**。16 秒离线视频沿用固定的演示轨迹与流光速度，首尾主体重合。游戏内倾角与流光速度由飞行状态控制。离线用例另覆盖世界边界、直线飞行、路径拉直、障碍绕行、斜角封堵、缓存失效、载重倍率与飞碟弹簧收敛。
+
+## 玩法与接口
+
+- [建筑与科技](src/Mod.cs) 位于运输菜单自动化分组，紧邻自动清扫器。科技按 RoboticTools、ArtificialFriends、SolidManagement 顺序取第一个存在项。占地 3 × 3，底部中央接电。钢、铌、导热质、钨、铱任选一种 1000 kg，另需塑料和深渊晶石各 1000 kg。无过热阈值，主动与排气产热均为 0。
+- [独立设置](src/Settings.cs) 动态读取 Hauling 组（15 项），每台可多选、全选或全不选；滑杆支持调节单次载重（0–10000 t）、最大充电功率（0–10000 W）与 **中子星数量（0–3 颗，默认 1 颗）**；原版复制设置同步全部参数。
+- [视角定位](src/SupplyDock.cs) 同时提供建筑底部操作栏（`"action_follow_cam"`）与侧栏快捷按钮，支持同星/跨星一键锁定镜头跟随黑洞飞行，再次点击或手动移动镜头即解除。
+- [中子星伴星](src/Neutrons.cs) 均匀相位绕黑洞 2.5D 公转（1/2/3 颗分别 0°/180°/120° 分布），共享基座储能池、`RouteField` 与 `OrderLease` 门禁，支持独立抢单、链式就近接单与安全分堆交付；调减数量时先安全送回货物再退场，严格质量守恒。
+- [供应实时反馈](src/Feedback.cs) 交付/取货/清空时在活跃星球弹出原版风格 `PopFX`（物品原版图标与着色 + 质量文字），同步刷新建筑 `StatusItem` 正在进行的任务与侧栏最近完成记录。
+- [性能优化](src/WorldIndex.cs) 引入 `RouteField.Reaches` $O(D)$ 直线短路与 $O(L \log L)$ 弦跳拉直、`HashSet<ChoreType>` $O(1)$ 查表、惰性按需 `byTag` 刷新与共享单份 `RouteField`（订单源保持全兼容 `GameScenePartitioner.fetchChoreLayer`）；中子星图集仅占 1.56 MB 显存，全模组共享单份纹理约 52.31 MB RGBA32。
+- [派单](src/SupplyDock.cs) 每趟从一个货堆向一个目标运送，按出发时设定计费。运输途中货物由隐藏的原生 Storage 保存。重新读档按目标格、任务类型及物料重新核对。订单取消、目标失效或无法匹配时携带货物返航。断电且储能耗尽时等待充电，持续 5 秒无法充电会解除占用。
+- [订单](src/Orders.cs) 覆盖 13 类原生取货单。搬运通过 StorageFetch 配对已标记清扫的物品。清空储存限原版 DropAllWorkable、DropToUserCapacity、Dumpable。共用任务编号的剧情交互、技能管道操作及依赖工人的特殊工作不接管。排除生物、装备中的物品、私人存储和指定移动物品。任务认领使用订单前置条件和物品预留。
+- [世界索引](src/WorldIndex.cs) 在同一世界共享订单和物资快照。按固体、可见性、建筑和物品事件更新缓存。[寻路](src/RouteField.cs) 优先走直线，受阻时复用按需展开的八向广度优先树。限已揭示的本世界格，允许气体、液体、人造砖、门和建筑，禁止自然实心格及斜穿封闭角。未挂接 ReachabilityMonitor，不依赖 OniMoono 或棱镜。
+
+## 电量依据
+
+本机只读核对 Steam 模组 3851965190 的 `OmniProbe.dll` 1.1，采用普通模式、倍率 1。棱镜储能 1,000,000 J，奇点与基座共用 **3,000,000 J**，在外可直接充电。功率默认 1000 W，可设 0–10000 W。0 W 只用已有储能。载重默认 10 t，可设 0–10000 t，0 t 停止接单并回座。大额扣费先消耗储能，再等待补足差额。
+
+| 计费项 | 棱镜基准，单位 J | 本机程序集依据 |
+| --- | --- | --- |
+| 单堆取货 | clamp(180 + 0.2 × 实取 kg, 300, 14000) | SupplyTaskHandler.TryBuildGatherTask |
+| 单堆交付 | 220 + 160 = 380 | SupplyTaskHandler 的交付任务 |
+| 飞行 | 12 × 实际路程格数 | OmniProbeController.StepFlight |
+| 清空储存 | 240 | 没有同构的取送对，采用 SupplyTaskHandler.WorkEnergyCost 通用值 |
+
+各项乘以 `(设定吨数 / 10) / 3`，回程按实际路程另计。棱镜 BeginWorkingOnCurrentTask 优先使用任务覆盖值。以 10 t 设置、实运 10,000 kg、取送合计 20 格为例，棱镜基准 2800 J，奇点约 933.33 J。此换算不含棱镜的多堆合单与牵引附加项。
+
+## 待入游验收
+
+1. 在本体及 DLC 检查解锁、材料、图标和落地位置。切换缩放与星球，观察三层遮挡和货物隐藏。
+2. 检查 0、1000、10000 W 电网读数及充满停充。断电后观察共享储能，测试 0、10、10000 t 和超出单次储能的任务。
+3. 两台基座并行派单，切换单项与全选，复制设置。检查普通供应、清扫、清空、材料不足、部分交付与复制人抢单。
+4. 放置自然格及人造砖，动态堵路和拆除。运送途中取消、拆基座、存读档，确认质量守恒及预留释放。与 OniMoono 同时启用检查兼容性和帧率。
+
+## Git 自动化开发与发布
+
+本仓库遵循精简源码规范（仅追踪 C# 源码、工具脚本、元数据、核心美术母图与本页预览图；编译产物 `.dll`、烘焙图集、预览视频与发行 `.zip` 均由脚本生成或通过 GitHub Releases 分发）。
+
+```powershell
+# 首次克隆后启用仓库内 Git Hooks（校验大文件/敏感信息与 Conventional Commits）
+pwsh -NoProfile -File tools/setup-git.ps1
+
+# 改完代码后一键：编译 -> 回归验证 -> 规范提交 -> 推送远端（纯代码改动可加 -SkipArt）
+pwsh -NoProfile -File tools/ship.ps1 -Message "fix(lens): tighten photon ring warp" -SkipArt
+
+# 仅改文档或配置时（跳过游戏 DLL 编译，仍执行本地检查与推送）
+pwsh -NoProfile -File tools/ship.ps1 -Message "docs(readme): update install guide" -SkipBuild
+
+# 打包发布并自动创建 GitHub Release（自动核对 mod_info.yaml 版本号并上传 zip）
+pwsh -NoProfile -File tools/ship.ps1 -Message "chore(release): v1.4.2" -Tag v1.4.2 -Release
+```
+
+常用回滚命令：
+
+```powershell
+git log --oneline -n 10        # 查看已验证的提交历史
+git revert <commit-sha>        # 安全回滚某次已推送提交（不改写远端历史）
+git switch -c fix/rollback v1.4.1  # 基于某个已发布 Tag 新建回退分支
+```
+
+## License
+
+本项目以 [MIT License](LICENSE) 开源；《缺氧》(Oxygen Not Included) 游戏本体及相关程序集版权归 Klei Entertainment 所有，本仓库不包含任何游戏本体文件。

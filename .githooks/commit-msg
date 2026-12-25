@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+MSG_FILE="$1"
+FIRST_LINE="$(head -n 1 "$MSG_FILE" | tr -d '\r')"
+
+# Allow Git-generated merge, revert, fixup, and squash commits.
+if printf '%s\n' "$FIRST_LINE" | grep -Eq '^(Merge |Revert "|fixup! |squash! )'; then
+  exit 0
+fi
+
+# Enforce Conventional Commits: <type>(<optional-scope>)<!>: <description>
+PATTERN='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|art)(\([a-z0-9._/-]+\))?!?: .{3,}$'
+
+if ! printf '%s\n' "$FIRST_LINE" | grep -Eq "$PATTERN"; then
+  echo "[commit-msg] ERROR: Commit message does not follow Conventional Commits." >&2
+  echo "  Received: $FIRST_LINE" >&2
+  echo "  Expected: <type>(<scope>): <summary>" >&2
+  echo "  Allowed types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert, art" >&2
+  echo "  Examples:" >&2
+  echo "    feat(dock): add void cargo drain button" >&2
+  echo "    fix(lens): tighten outer ring to 0.40 cells" >&2
+  echo "    chore(release): v1.4.2" >&2
+  exit 1
+fi
+
+exit 0
