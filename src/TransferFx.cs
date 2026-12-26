@@ -147,6 +147,7 @@ namespace SingularitySupplier {
             if(ClusterManager.Instance==null || ClusterManager.Instance.activeWorldId!=worldId)return;
             if(OverlayScreen.Instance!=null && OverlayScreen.Instance.GetMode()!=OverlayModes.None.ID)return;
             var list=instance.active;
+            instance.lastCount=-1;
             if(list.Count>=MaxEffects)list.RemoveAt(0);
             Vector2 a=new Vector2(from.x,from.y),b=new Vector2(to.x,to.y);
             Vector2 d=b-a;
@@ -170,6 +171,7 @@ namespace SingularitySupplier {
             int activeWorld=ClusterManager.Instance!=null?ClusterManager.Instance.activeWorldId:-1;
             bool paused=SpeedControlScreen.Instance!=null && SpeedControlScreen.Instance.IsPaused;
             float dt=paused?0f:Mathf.Min(Time.unscaledDeltaTime,0.05f);
+            if(paused && !inOverlay && meshRenderer.enabled && lastCount==active.Count && lastWorld==activeWorld)return;
 
             for(int i=active.Count-1;i>=0;i--) {
                 var e=active[i];
@@ -182,6 +184,7 @@ namespace SingularitySupplier {
                 return;
             }
 
+            lastCount=active.Count;lastWorld=activeWorld;
             verts.Clear();uvs.Clear();cols.Clear();tris.Clear();
             float z=Grid.GetLayerZ(Grid.SceneLayer.FXFront)-0.08f;
             for(int i=0;i<active.Count;i++) Emit(active[i],z);
@@ -195,10 +198,10 @@ namespace SingularitySupplier {
             mesh.SetUVs(0,uvs);
             mesh.SetColors(cols);
             mesh.SetTriangles(tris,0);
-            mesh.RecalculateBounds();
             if(!meshRenderer.enabled)meshRenderer.enabled=true;
         }
 
+        int lastCount=-1,lastWorld=-1;
         static Vector2 EvalQuad(Vector2 a,Vector2 ctrl,Vector2 b,float t) {
             float u=1f-t;
             return u*u*a+2f*u*t*ctrl+t*t*b;

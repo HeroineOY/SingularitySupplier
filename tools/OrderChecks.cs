@@ -101,7 +101,7 @@ class StandardChoreBase:Chore {
     }
 }
 class FetchChore:StandardChoreBase {
-    public enum MatchCriteria { MatchID }
+    public enum MatchCriteria { MatchID, MatchTag }
     public MatchCriteria criteria;
     public static Tag material=new Tag("Granite");
     public HashSet<Tag> tags=new HashSet<Tag>{material};
@@ -138,7 +138,15 @@ class KPrefabID {public Tag PrefabTag=FetchChore.material;public bool HasTag(Tag
 class FetchableMonitor {
     public class Instance {public Instance sm,forceUnfetchable;public bool Get(object o){return false;}}
 }
-static class FetchManager {public static bool IsFetchablePickup(Pickupable p,FetchChore f,Storage s){return true;}}
+static class FetchManager {
+    public static int checks;
+    public static bool IsFetchablePickup(Pickupable p,FetchChore f,Storage s){
+        checks++;
+        return p.isChoreAllowedToPickup(f.choreType) && (f.criteria==FetchChore.MatchCriteria.MatchID?
+            f.tags.Contains(p.KPrefabID.PrefabTag):p.KPrefabID.HasTag(f.tagsFirst)) &&
+            (!s.ShouldOnlyTransferFromLowerPriority || p.storage==null || p.storage.masterPriority.priority_value<s.masterPriority.priority_value);
+    }
+}
 interface IUserControlledCapacity {bool ControlEnabled();bool WholeValues{get;}float UserMaxCapacity{get;}}
 class Storage:Component {
     public bool allowItemRemoval,onlyMarked,ignoreSourcePriority,ShouldOnlyTransferFromLowerPriority;

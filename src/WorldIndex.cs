@@ -8,6 +8,7 @@ namespace SingularitySupplier {
     internal sealed class WorldIndex {
         static readonly Dictionary<int,WorldIndex> worlds=new Dictionary<int,WorldIndex>();
         readonly GameScenePartitioner partition;
+        RouteField field;
         readonly int ox,oy,w,h;
         internal readonly int id;
         int clients;
@@ -22,7 +23,7 @@ namespace SingularitySupplier {
         readonly List<Chore> emptyOrders=new List<Chore>();
         double nextEmpty=-1;
         int parentId=-1,itemEpoch=1;
-        double nextSources=-1,nextJobs=-1;
+        double nextSources=-1,nextJobs=-1,queryTime;
         internal static float CellDist(int a,int b) {
             int w=Grid.WidthInCells;
             int dx=a%w-b%w,dy=a/w-b/w;
@@ -77,12 +78,47 @@ namespace SingularitySupplier {
                  Grid.Objects[c,(int)ObjectLayer.FoundationTile]!=null ||
                  Grid.Objects[c,(int)ObjectLayer.Building]!=null);
         }
-        public RouteField NewField() {
-            return new RouteField(w,h,oy*Grid.WidthInCells+ox,Grid.WidthInCells,Open);
+        public RouteField Routes {
+            get {
+                if(field==null)field=new RouteField(w,h,oy*Grid.WidthInCells+ox,Grid.WidthInCells,Open);
+                return field;
+            }
         }
         void Gather(ScenePartitionerLayer layer) {
             buffer.Clear();
             partition.GatherEntries(ox,oy,w,h,layer,buffer);
+        }
+        void GatherLocal(int center,float radius,ScenePartitionerLayer layer) {
+            int x=center%Grid.WidthInCells,y=center/Grid.WidthInCells,r=Mathf.CeilToInt(radius);
+            int left=Math.Max(ox,x-r),bottom=Math.Max(oy,y-r);
+            int width=Math.Min(ox+w,x+r+1)-left,height=Math.Min(oy+h,y+r+1)-bottom;
+            buffer.Clear();
+            if(width>0 && height>0)partition.GatherEntries(left,bottom,width,height,layer,buffer);
+        }
+        internal void NearbySources(int center,float radius,List<Pickupable> found) {
+            found.Clear();
+            for(int layer=0;layer<2;layer++) {
+                GatherLocal(center,radius,layer==0?partition.pickupablesLayer:partition.storedPickupablesLayer);
+                for(int i=0;i<buffer.Count;i++) {
+                    var p=buffer[i].obj as Pickupable;
+                    if(p==null || p.KPrefabID==null)continue;
+                    int c=p.storage!=null?Grid.PosToCell(p.storage):p.GetCell();
+                    if(Open(c) && CellDist(center,c)<=radius)found.Add(p);
+                }
+            }
+            buffer.Clear();
+        }
+        internal void NearbyOrders(int center,float radius,List<FetchChore> found) {
+            found.Clear();
+            GatherLocal(center,radius,partition.fetchChoreLayer);
+            for(int i=0;i<buffer.Count;i++) {
+                var f=buffer[i].obj as FetchChore;
+                if(f==null || f.isNull || f.isComplete || f.destination==null || !(f.provider is GlobalChoreProvider))continue;
+                int c=Grid.PosToCell(f.destination);
+                if(Open(c) && CellDist(center,c)<=radius && OrderLease.Manual(f))found.Add(f);
+            }
+            buffer.Clear();
+            found.Sort(Compare);
         }
         internal static int Compare(Chore a,Chore b) {
             int cmp=b.masterPriority.priority_class.CompareTo(a.masterPriority.priority_class);
@@ -113,8 +149,7 @@ namespace SingularitySupplier {
             double now=GameClock.Instance.GetTimeAsDouble();
             if(now>=nextJobs){
                 orders.Clear();
-                // Always read from GameScenePartitioner.fetchChoreLayer so every FetchChore
-                // (regardless of ChoreProvider, rocket interior, or OniMoono) is seen reliably.
+                // Use this world's native fetch layer, then restrict it to global manual orders.
                 Gather(partition.fetchChoreLayer);
                 for(int i=0;i<buffer.Count;i++) {
                     var f=buffer[i].obj as FetchChore;
@@ -125,7 +160,11 @@ namespace SingularitySupplier {
                 buffer.Clear();
                 orders.Sort(Compare);nextJobs=now+0.65;
             }
-            if(orders.Count>0 && (now>=nextSources || (dirty && now>=earliest))) {
+            queryTime=now;
+            return orders;
+        }
+        void RefreshSources(double now) {
+            if(now>=nextSources || (dirty && now>=earliest)) {
                 nextSources=now+4;earliest=now+1;dirty=false;
                 all.Clear();marked.Clear();
                 foreach(var list in byId.Values)list.Clear();
@@ -134,7 +173,6 @@ namespace SingularitySupplier {
                 AddItems(partition.pickupablesLayer); AddItems(partition.storedPickupablesLayer);
                 buffer.Clear();
             }
-            return orders;
         }
         void AddItems(ScenePartitionerLayer layer) {
             Gather(layer);
@@ -156,6 +194,7 @@ namespace SingularitySupplier {
             }
         }
         public List<Pickupable> Candidates(Tag tag,bool matchId,bool sweep){
+            RefreshSources(queryTime);
             if(sweep)return marked;
             List<Pickupable> list;
             if(matchId) {byId.TryGetValue(tag,out list);return list;}

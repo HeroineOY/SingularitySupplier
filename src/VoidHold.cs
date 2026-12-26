@@ -46,15 +46,20 @@ namespace SingularitySupplier {
         }
         void RecordHoldIn(Tag tag,int srcRank,float kg,bool sweep) {
             if(!tag.IsValid || kg<=0.0005f)return;
+            itemsDirty=true;
             Stock(tag).Add(srcRank,kg,sweep);
-            SyncHoldLists();
+            ledgerDirty=true;
         }
         void ClampTagStock(Tag tag) {
             float kg=HoldMassForTag(tag);
             if(kg<=0.0005f)balances.Remove(tag);
             else Stock(tag).Reconcile(kg);
         }
+        // KSerialization invokes this no-argument hook immediately before writing fields.
+        [System.Runtime.Serialization.OnSerializing]
         void SyncHoldLists() {
+            if(!ledgerDirty)return;
+            ledgerDirty=false;
             sweepKeys.Clear();sweepVals.Clear();sweepRanks.Clear();
             rankKeys.Clear();rankBuckets.Clear();rankVals.Clear();
             foreach(var kv in balances) {
@@ -67,7 +72,7 @@ namespace SingularitySupplier {
             }
         }
         void LoadHoldLists() {
-            balances.Clear();
+            balances.Clear();itemsDirty=true;
             if(sweepKeys==null)sweepKeys=new List<string>();
             if(sweepVals==null)sweepVals=new List<float>();
             if(sweepRanks==null)sweepRanks=new List<int>();
@@ -91,18 +96,40 @@ namespace SingularitySupplier {
                 if(p!=null && p.KPrefabID!=null)tags.Add(p.KPrefabID.PrefabTag);
             }
             foreach(var t in tags)ClampTagStock(t);
-            SyncHoldLists();
+            ledgerDirty=true;
+        }
+        sealed class ItemGroup {
+            internal readonly List<Pickupable> Items=new List<Pickupable>();
+            internal float Mass;
+        }
+        readonly Dictionary<Tag,ItemGroup> groups=new Dictionary<Tag,ItemGroup>();
+        readonly List<ItemGroup> populated=new List<ItemGroup>();
+        readonly List<Pickupable> contents=new List<Pickupable>();
+        bool itemsDirty=true,ledgerDirty;
+        void InvalidateItems(object data) {itemsDirty=true;}
+        void IndexItems() {
+            if(!itemsDirty)return;
+            for(int i=0;i<populated.Count;i++) {
+                populated[i].Items.Clear();
+                populated[i].Mass=0f;
+            }
+            populated.Clear();contents.Clear();
+            for(int i=0;i<hold.items.Count;i++) {
+                var go=hold.items[i];
+                var p=go!=null?go.GetComponent<Pickupable>():null;
+                if(p==null || p.KPrefabID==null || p.PrimaryElement==null)continue;
+                Tag tag=p.KPrefabID.PrefabTag;
+                ItemGroup group;
+                if(!groups.TryGetValue(tag,out group))groups[tag]=group=new ItemGroup();
+                if(group.Items.Count==0)populated.Add(group);
+                group.Items.Add(p);group.Mass+=p.FetchTotalAmount;contents.Add(p);
+            }
+            itemsDirty=false;
         }
         float HoldMassForTag(Tag tag) {
-            if(hold==null || !tag.IsValid)return 0f;
-            float sum=0f;
-            for(int i=0;i<hold.items.Count;i++) {
-                var go=hold.items[i]; if(go==null)continue;
-                var p=go.GetComponent<Pickupable>();
-                if(p!=null && p.KPrefabID!=null && p.PrimaryElement!=null && p.KPrefabID.PrefabTag==tag)
-                    sum+=p.FetchTotalAmount;
-            }
-            return sum;
+            IndexItems();
+            ItemGroup group;
+            return groups.TryGetValue(tag,out group)?group.Mass:0f;
         }
         float FreeHoldMassForTag(Tag tag,bool sweepOnly,int maxRank) {
             HoldStock stock;
@@ -115,7 +142,7 @@ namespace SingularitySupplier {
                 claim.Reserve(stock,kg,DestMaxSourceRank(f.destination),sweep);
         }
         bool AllowedDelivery(HoldStock.Claim claim,FetchChore f,bool sweep) {
-            return f!=null && f.destination!=null && OrderLease.StillAllowed(f,Enabled,sweep) &&
+            return f!=null && f.destination!=null && OrderLease.StillAllowed(f,taskFilter,sweep) &&
                 claim.Allows(DestMaxSourceRank(f.destination),sweep);
         }
         bool SendFromHold(FetchChore f,OrderLease gate,HoldStock.Claim claim,GameObject item,Tag tag,float kg,
@@ -126,11 +153,12 @@ namespace SingularitySupplier {
             if(extracted==null)return false;
             delivered=extracted.FetchTotalAmount;
             itemRef=extracted.gameObject;
+            itemsDirty=true;
             if(!OrderLease.Deliver(f,gate,hold,extracted,delivered,kg,
                 delegate {return AllowedDelivery(claim,f,sweep);}))return false;
             claim.Release(delivered);
             ClampTagStock(tag);
-            SyncHoldLists();
+            ledgerDirty=true;
             return true;
         }
         // Try to match an active FetchChore against unreserved stock inside the Black Hole's void hold.
@@ -141,10 +169,18 @@ namespace SingularitySupplier {
             if(maxRank<0)return false;
             float choreRoom=Math.Min(maxKg,Math.Min(OrderLease.Room(f.destination),Math.Min(f.AmountWaitingToFetch(),f.originalAmount)));
             if(choreRoom<=0.0005f)return false;
-            for(int i=0;i<hold.items.Count;i++) {
-                var go=hold.items[i]; if(go==null)continue;
-                var p=go.GetComponent<Pickupable>();
-                if(p==null || p.KPrefabID==null || p.PrimaryElement==null || p.FetchTotalAmount<=0.0005f)continue;
+            IndexItems();
+            var choices=contents;
+            if(f.criteria==FetchChore.MatchCriteria.MatchID && f.tags.Count==1) {
+                foreach(Tag t in f.tags) {
+                    ItemGroup group;
+                    if(!groups.TryGetValue(t,out group))return false;
+                    choices=group.Items;
+                }
+            }
+            for(int i=0;i<choices.Count;i++) {
+                var p=choices[i];
+                if(p==null || p.storage!=hold || p.KPrefabID==null || p.PrimaryElement==null || p.FetchTotalAmount<=0.0005f)continue;
                 if(!OrderLease.Matches(p,f))continue;
                 Tag tag=p.KPrefabID.PrefabTag;
                 float free=FreeHoldMassForTag(tag,sweepOnly,maxRank);
@@ -158,7 +194,7 @@ namespace SingularitySupplier {
                     if(unit>0f && unit!=1f && cap<p.FetchTotalAmount)cap=(float)Math.Floor(cap/unit)*unit;
                 }
                 if(cap<=0.0005f)continue;
-                matchTag=tag;matchGo=go;takeKg=cap;itemName=OrderLease.ObjectName(p);
+                matchTag=tag;matchGo=p.gameObject;takeKg=cap;itemName=OrderLease.ObjectName(p);
                 return true;
             }
             return false;

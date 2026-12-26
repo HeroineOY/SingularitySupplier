@@ -1,6 +1,6 @@
 NAME=Singularity Supply Dock
 DESC=That little dot has its own gravitational field. Keep lunches clear of the containment arms.
-EFFECT=Dispatches a miniature singularity through built structures to handle selected supply errands. Shares a 3000 kJ battery with the dock. Power cost scales with configured payload. Setting it to zero pauses dispatch.
+EFFECT=Flies through built structures to handle selected Duplicant supply errands. Respects manual use permissions at both ends. Shares 3000 kJ with the dock. Power cost scales with the payload setting. A zero payload pauses dispatch.
 SETTINGS=Payload, charging and neutrons
 POWER=Maximum charge rate
 LOAD=Payload limit

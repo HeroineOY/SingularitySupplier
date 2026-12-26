@@ -45,8 +45,17 @@ namespace SingularitySupplier {
             int a=Local(start),b=Local(goal);
             if(a<0 || b<0 || !open(goal))return false;
             if(start==goal)return true;
-            // Fast O(D) line-of-sight shortcut avoids expanding full-world BFS in open spaces.
+            // A BFS prefix certifies connectivity for every pair of visited cells.
+            // Only Build needs parent pointers rooted at this particular start.
+            bool visited=root>=0 && version==revision && stamp[a]==serial && open(Cell(root));
+            if(visited) {
+                if(stamp[b]==serial)return true;
+                if(head==tail)return false;
+            }
             if(LineOpen(start,goal))return true;
+            return Search(visited?root:a,b,revision);
+        }
+        bool Search(int a,int b,int revision) {
             if(root!=a || version!=revision) {
                 version=revision;root=a;
                 if(++serial==int.MaxValue){Array.Clear(stamp,0,stamp.Length);serial=1;}
@@ -79,7 +88,7 @@ namespace SingularitySupplier {
             }
             if(last==goal)return true;
             result.Clear();
-            if(!Reaches(start,goal,revision))return false;
+            if(!Search(Local(start),Local(goal),revision))return false;
             for(int i=Local(goal);parent[i]>=0;i=parent[i]) result.Add(Cell(i));
             result.Reverse();
             return true;
@@ -87,17 +96,19 @@ namespace SingularitySupplier {
         // String-pulled waypoints for smooth classic-UFO flight arcs without grid stair-stepping.
         // Uses direct-goal check + exponential/binary lookahead to stay O(L log L) on long detours.
         public bool BuildSmooth(int start,int goal,int revision,List<int> result) {
-            if(!Build(start,goal,revision,result))return false;
-            if(result.Count<=1)return true;
-            if(LineOpen(start,result[result.Count-1])) {
-                int end=result[result.Count-1];
-                result.Clear();result.Add(end);
+            result.Clear();
+            if(LineOpen(start,goal)) {
+                if(start!=goal)result.Add(goal);
                 return true;
             }
+            int a=Local(start),b=Local(goal);
+            if(a<0 || b<0 || !open(goal) || !Search(a,b,revision))return false;
+            for(int i=b;parent[i]>=0;i=parent[i])result.Add(Cell(i));
+            result.Reverse();
             int write=0,anchor=start,idx=0,count=result.Count;
             while(idx<count) {
                 int far=idx;
-                if(LineOpen(anchor,result[count-1])) {
+                if(idx>0 && LineOpen(anchor,result[count-1])) {
                     far=count-1;
                 } else {
                     int lo=idx,hi=count-1;

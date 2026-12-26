@@ -61,7 +61,10 @@ namespace SingularitySupplier {
     [HarmonyPatch(typeof(EnergyConsumer),"get_WattsNeededWhenActive")]
     static class PotentialLoadPatch {
         static void Postfix(EnergyConsumer __instance,ref float __result) {
-            var dock=__instance!=null?__instance.GetComponent<SupplyDock>():null;
+            // Vanilla already returns a positive override. Only the 0 W setting
+            // falls back to the building's nominal power.
+            if(__result!=Balance.DefaultPower || __instance==null || __instance.BaseWattageRating>0f)return;
+            var dock=__instance.GetComponent<SupplyDock>();
             if(dock!=null) __result=dock.ConfiguredWatts;
         }
     }

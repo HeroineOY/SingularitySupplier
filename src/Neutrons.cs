@@ -166,7 +166,7 @@ namespace SingularitySupplier {
                 if(mode==Mode.Empty)
                     return OrderLease.CanEmpty(empty,lease) && dock.Enabled(empty.choreType.Id) &&
                            Grid.PosToCell(empty.gameObject)==goal;
-                return OrderLease.StillAllowed(job,dock.Enabled,jobSweepOnly) && OrderLease.Ready(job,lease) &&
+                return OrderLease.StillAllowed(job,dock.taskFilter,jobSweepOnly) && OrderLease.Ready(job,lease) &&
                        (mode!=Mode.Deliver || (dock.AllowedDelivery(cargoClaim,job,jobSweepOnly) && Grid.PosToCell(job.destination)==goal)) &&
                        (mode!=Mode.Collect || (source!=null && OrderLease.EligibleSource(source,jobSweepOnly,dock.hold,ticket>=0) && dock.SourceCell(source)==goal));
             }
@@ -188,7 +188,7 @@ namespace SingularitySupplier {
                         int idx=(cursorBase+n)%orders.Count;
                         var f=orders[idx];
                         bool sweepOnly;
-                        if(f==null || f.destination==dock.hold || !OrderLease.AllowsChore(f,dock.Enabled,out sweepOnly) || !OrderLease.Ready(f,null))continue;
+                        if(f==null || f.destination==dock.hold || !OrderLease.AllowsChore(f,dock.taskFilter,out sweepOnly) || !OrderLease.Ready(f,null))continue;
                         int to=Grid.PosToCell(f.destination);
                         if(!dock.field.Reaches(start,to,dock.index.Revision))continue;
                         Tag mTag;GameObject mGo;float mKg;string mName;
@@ -232,7 +232,7 @@ namespace SingularitySupplier {
                     if(dock.searchCursor>=orders.Count)dock.searchCursor=0;
                     var f=orders[dock.searchCursor++];
                     bool sweepOnly;
-                    if(f==null || f.destination==dock.hold || !OrderLease.AllowsChore(f,dock.Enabled,out sweepOnly) || !OrderLease.Ready(f,null))continue;
+                    if(f==null || f.destination==dock.hold || !OrderLease.AllowsChore(f,dock.taskFilter,out sweepOnly) || !OrderLease.Ready(f,null))continue;
                     int to=Grid.PosToCell(f.destination);
                     if(!dock.field.Reaches(start,to,dock.index.Revision))continue;
                     float limit=Math.Min(dock.hold.RemainingCapacity(),Math.Min(dock.tonnes*1000f,OrderLease.Room(f.destination)));
@@ -390,7 +390,7 @@ namespace SingularitySupplier {
                 }
             }
 
-            internal void SimEveryTick(float dt,int activeCount,int parentWorld) {
+            internal void SimEveryTick(float dt,int activeCount) {
                 if(mode==Mode.Inactive || dt<=0f)return;
                 try {
                     if(mode==Mode.Orbit) {
@@ -418,66 +418,12 @@ namespace SingularitySupplier {
                         velX*=damp;velY*=damp;
                         return;
                     }
-                    if(waypoint<route.Count && (dock.index.Revision!=routeRevision || !dock.index.Open(Cell))) {
-                        if(!dock.field.PathOpen(Cell,route,waypoint)) {
-                            if(!RouteTo(goal,mode)){Abort();return;}
-                        } else routeRevision=dock.index.Revision;
-                    }
-                    while(waypoint<route.Count-1) {
-                        Vector3 wpPos=dock.Point(route[waypoint]);
-                        float wdx=wpPos.x-position.x,wdy=wpPos.y-position.y;
-                        if(wdx*wdx+wdy*wdy<0.62f*0.62f && dock.field.LineOpen(Cell,route[waypoint+1])) { waypoint++; continue; }
-                        break;
-                    }
-                    bool finalLeg=waypoint>=route.Count-1;
-                    Vector3 goalPos=dock.Point(goal);
-                    Vector3 to=finalLeg?goalPos:dock.Point(route[waypoint]);
-                    float ddx=to.x-position.x,ddy=to.y-position.y;
-                    float d=Mathf.Sqrt(ddx*ddx+ddy*ddy);
-
-                    Vector3 steerTarget=to;
-                    float cornerCap=Balance.NeutronSpeed;
-                    if(!finalLeg && waypoint+1<route.Count) {
-                        Vector3 nextPos=dock.Point(route[waypoint+1]);
-                        float n2x=nextPos.x-to.x,n2y=nextPos.y-to.y;
-                        float l2=Mathf.Sqrt(n2x*n2x+n2y*n2y);
-                        if(d>1e-4f && l2>1e-4f) {
-                            float cosT=Mathf.Clamp((ddx*n2x+ddy*n2y)/(d*l2),-1f,1f);
-                            cornerCap=Balance.NeutronSpeed*Mathf.Lerp(0.45f,1.0f,(cosT+1f)*0.5f);
-                            if(d<1.1f && dock.field.LineOpen(Cell,route[waypoint+1])) {
-                                float lead=Mathf.Min(l2,1.1f-d);
-                                steerTarget=new Vector3(to.x+n2x/l2*lead,to.y+n2y/l2*lead,dock.home.z);
-                            }
-                        }
-                    }
-                    float sdx=steerTarget.x-position.x,sdy=steerTarget.y-position.y;
-                    float sd=Mathf.Sqrt(sdx*sdx+sdy*sdy);
-                    float desiredSpeed=finalLeg
-                        ? Mathf.Min(Balance.NeutronSpeed,Mathf.Max(3.2f,Mathf.Sqrt(2f*Balance.NeutronBrake*d)))
-                        : cornerCap;
-                    float dvx=(sd>1e-4f?sdx/sd*desiredSpeed:0f)-velX;
-                    float dvy=(sd>1e-4f?sdy/sd*desiredSpeed:0f)-velY;
-                    float dvMag=Mathf.Sqrt(dvx*dvx+dvy*dvy);
-                    float maxDv=Balance.NeutronAccel*dt;
-                    if(dvMag>maxDv && dvMag>1e-5f) {
-                        velX+=dvx/dvMag*maxDv;velY+=dvy/dvMag*maxDv;
-                    } else {
-                        velX+=dvx;velY+=dvy;
-                    }
-                    Vector3 prevPos=position;
-                    Vector3 nextP=new Vector3(position.x+velX*dt,position.y+velY*dt,dock.home.z);
-                    float stepDist=Vector3.Distance(prevPos,nextP);
-                    position=dock.ClampOpenStep(prevPos,nextP,to);
-                    if((position-prevPos).sqrMagnitude<1e-8f && stepDist>0.005f) {
-                        if(!RouteTo(goal,mode)){Abort();return;}
-                    }
-                    float traveled=Vector3.Distance(prevPos,position);
-                    double cost=Balance.Travel(1)*Balance.Rate(tripTonnes);
-                    if(traveled>0f && cost>0d) dock.Debit(traveled*cost);
-                    if(finalLeg && (position-goalPos).sqrMagnitude<=TaskArriveRadius*TaskArriveRadius) {
-                        waypoint=route.Count;
-                        CompleteArrival(parentWorld);
-                    }
+                    float traveled,ax;
+                    var result=dock.AdvanceFlight(dt,true,false,goal,route,ref waypoint,ref routeRevision,
+                        ref position,ref velX,ref velY,out ax,out traveled);
+                    if(result==FlightResult.Blocked){Abort();return;}
+                    if(traveled>0f)dock.Debit(Balance.Travel(traveled)*Balance.Rate(tripTonnes));
+                    if(result==FlightResult.Arrived)CompleteArrival(dock.gameObject.GetMyParentWorldId());
                 } catch(Exception ex) {
                     Debug.LogWarning("[SingularitySupplier] Neutron #" + (slot+1) + " move recovered: " + ex.Message);
                     Abort();

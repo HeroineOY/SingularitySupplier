@@ -82,6 +82,32 @@ static partial class Verify {
         blocked.Add(path[1]);
         Require(dynamicMap.LineOpen(62,path[0]) && !dynamicMap.PathOpen(62,path,0),"blocked later waypoint");
         Require(dynamicMap.BuildSmooth(62,77,2,path) && dynamicMap.PathOpen(62,path,0),"reroute after distant blockage");
+        // Interleave multiple docks. Cached reachability must not change the parent
+        // chain used to build a flight from a different starting point.
+        var rng=new Random(160);
+        int probes=0;
+        var shared=new RouteField(20,10,0,20,c=>{probes++;return !blocked.Contains(c);});
+        var fresh=new RouteField(20,10,0,20,c=>!blocked.Contains(c));
+        for(int revision=0;revision<20;revision++) {
+            blocked.Clear();
+            for(int i=0;i<45;i++)blocked.Add(rng.Next(200));
+            for(int i=0;i<100;i++) {
+                int a=rng.Next(200),b=rng.Next(200);
+                if(blocked.Contains(a))continue;
+                fresh.Invalidate();
+                bool expected=fresh.Build(a,b,revision,path);
+                Require(shared.Reaches(a,b,revision)==expected,"cross-root connectivity");
+                if(i%4==0) {
+                    Require(shared.BuildSmooth(a,b,revision,path)==expected,"cross-root route");
+                    if(expected)Require(shared.PathOpen(a,path,0) && (a==b || path[path.Count-1]==b),"cross-root endpoints");
+                }
+            }
+        }
+        blocked.Clear();for(int y=0;y<10;y++)blocked.Add(8+y*20);
+        Require(!shared.Reaches(62,77,21),"disconnected component");
+        probes=0;
+        for(int a=0;a<8;a++)Require(!shared.Reaches(a,77,21),"reuse exhausted component");
+        Require(probes<=16,"unexpected repeated BFS");
         blocked.Clear();
         Require(Balance.Capacity==3000000 && Math.Abs(Balance.Total(10000,20,10)-2800/3d)<1e-6 &&
             Math.Abs(Balance.Total(10000,20,10000)-2800000/3d)<1e-5 &&

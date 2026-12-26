@@ -1,6 +1,12 @@
-# 奇点供应 · Singularity Supplier 1.5.3
+# 奇点供应 · Singularity Supplier 1.6.0
 
 [最新正式发布包（GitHub Releases）](https://github.com/HeroineOY/SingularitySupplier/releases/latest) · [稳定性审查与实机清单](STABILITY.md) · [开源协议 (MIT)](LICENSE)
+
+### v1.6.0 性能优化
+
+- [需求索引](src/DemandIndex.cs) 在一次派单中复用订单和候选物资的匹配结果。不同货堆仍分别检查来源优先级、物资标签和任务限制。实际取送前再次核对人工权限。
+- [虚空仓](src/VoidHold.cs) 在库存变化后按需重建物资索引，存档前统一写入优先级与清扫记录。批量取送通过原版空间分区查询附近物资和目标。
+- 同一世界的基座共享寻路缓存，各自保存航线。[黑洞和中子星](src/Movement.cs) 共用飞行与绕障逻辑。暂停时复用静止的传输光束网格，减少电网查询触发的组件查找。
 
 ### v1.5.3 稳定性修复
 
@@ -67,13 +73,13 @@ pwsh -NoProfile -File tools/verify.ps1 -Video
 ## 玩法与接口
 
 - [建筑与科技](src/Mod.cs) 位于运输菜单自动化分组，紧邻自动清扫器。科技按 RoboticTools、ArtificialFriends、SolidManagement 顺序取第一个存在项。占地 3 × 3，底部中央接电。钢、铌、导热质、钨、铱任选一种 1000 kg，另需塑料和深渊晶石各 1000 kg。无过热阈值，主动与排气产热均为 0。
-- [独立设置](src/Settings.cs) 动态读取 Hauling 组（15 项），每台可多选、全选或全不选；滑杆支持调节单次载重（0–10000 t）、最大充电功率（0–10000 W）与 **中子星数量（0–3 颗，默认 1 颗）**；原版复制设置同步全部参数。
+- [独立设置](src/Settings.cs) 显示支持的原版搬运任务和“存储材料”，每台可多选、全选或全不选；滑杆支持调节单次载重（0–10000 t）、最大充电功率（0–10000 W）与 **中子星数量（0–3 颗，默认 1 颗）**；原版复制设置同步全部参数。
 - [视角定位](src/SupplyDock.cs) 同时提供建筑底部操作栏（`"action_follow_cam"`）与侧栏快捷按钮，支持同星/跨星一键锁定镜头跟随黑洞飞行，再次点击或手动移动镜头即解除。
 - [中子星伴星](src/Neutrons.cs) 均匀相位绕黑洞 2.5D 公转（1/2/3 颗分别 0°/180°/120° 分布），共享基座储能池、`RouteField` 与 `OrderLease` 门禁，支持独立抢单、链式就近接单与安全分堆交付；调减数量时先安全送回货物再退场，严格质量守恒。
 - [供应实时反馈](src/Feedback.cs) 交付/取货/清空时在活跃星球弹出原版风格 `PopFX`（物品原版图标与着色 + 质量文字），同步刷新建筑 `StatusItem` 正在进行的任务与侧栏最近完成记录。
-- [性能优化](src/WorldIndex.cs) 引入 `RouteField.Reaches` $O(D)$ 直线短路与 $O(L \log L)$ 弦跳拉直、`HashSet<ChoreType>` $O(1)$ 查表、惰性按需 `byTag` 刷新与共享单份 `RouteField`（订单源保持全兼容 `GameScenePartitioner.fetchChoreLayer`）；中子星图集仅占 1.56 MB 显存，全模组共享单份纹理约 52.31 MB RGBA32。
-- [派单](src/SupplyDock.cs) 每趟从一个货堆向一个目标运送，按出发时设定计费。运输途中货物由隐藏的原生 Storage 保存。重新读档按目标格、任务类型及物料重新核对。订单取消、目标失效或无法匹配时携带货物返航。断电且储能耗尽时等待充电，持续 5 秒无法充电会解除占用。
-- [订单](src/Orders.cs) 覆盖 13 类原生取货单。搬运通过 StorageFetch 配对已标记清扫的物品。清空储存限原版 DropAllWorkable、DropToUserCapacity、Dumpable。共用任务编号的剧情交互、技能管道操作及依赖工人的特殊工作不接管。排除生物、装备中的物品、私人存储和指定移动物品。任务认领使用订单前置条件和物品预留。
+- [性能优化](src/WorldIndex.cs) 同星球共享订单、按需更新的物资快照和寻路数据。中子星图集约占 1.56 MB 显存，全模组共享的纹理总计约 52.31 MB RGBA32。
+- [派单](src/SupplyDock.cs) 支持一次集货多堆物资和向附近目标批量配送，按出发时设定计费。运输途中货物由隐藏的原生 Storage 保存。重新读档按目标格、任务类型及物料重新核对。订单取消或目标失效时释放预留，仓内余料可供其他合规任务使用，空闲后回座吐料。断电且储能耗尽时等待充电，持续 5 秒无法充电会解除占用。
+- [订单](src/Orders.cs) 仅处理允许人工操作且属于支持列表的原版任务。搬运通过 StorageFetch 配对已标记清扫的物品。清空储存限原版 DropAllWorkable、DropToUserCapacity、Dumpable。共用任务编号的剧情交互、技能管道操作及依赖工人的特殊工作不接管。排除生物、装备中的物品、私人存储和指定移动物品。任务认领使用订单前置条件和物品预留。
 - [世界索引](src/WorldIndex.cs) 在同一世界共享订单和物资快照。按固体、可见性、建筑和物品事件更新缓存。[寻路](src/RouteField.cs) 优先走直线，受阻时复用按需展开的八向广度优先树。限已揭示的本世界格，允许气体、液体、人造砖、门和建筑，禁止自然实心格及斜穿封闭角。未挂接 ReachabilityMonitor，不依赖 OniMoono 或棱镜。
 
 ## 电量依据
