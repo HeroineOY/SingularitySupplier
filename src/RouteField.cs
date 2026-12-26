@@ -20,6 +20,14 @@ namespace SingularitySupplier {
         }
         int Cell(int i){return origin+i/width*stride+i%width;}
         public void Invalidate(){root=-1;}
+        public bool PathOpen(int start,List<int> route,int waypoint) {
+            if(!open(start))return false;
+            for(int i=waypoint;i<route.Count;i++) {
+                if(!LineOpen(start,route[i]))return false;
+                start=route[i];
+            }
+            return true;
+        }
         public bool LineOpen(int start,int goal) {
             if(Local(start)<0 || Local(goal)<0 || !open(goal))return false;
             int dx=goal%stride-start%stride,dy=goal/stride-start/stride;

@@ -7,7 +7,6 @@ namespace SingularitySupplier {
     // Snapshots contain no worker-specific path data. Revalidate every selection on use.
     internal sealed class WorldIndex {
         static readonly Dictionary<int,WorldIndex> worlds=new Dictionary<int,WorldIndex>();
-        static HashSet<ChoreType> haulingSet;
         readonly GameScenePartitioner partition;
         readonly int ox,oy,w,h;
         internal readonly int id;
@@ -24,17 +23,6 @@ namespace SingularitySupplier {
         double nextEmpty=-1;
         int parentId=-1,itemEpoch=1;
         double nextSources=-1,nextJobs=-1;
-        static bool IsHaulingType(ChoreType type) {
-            if(type==null)return false;
-            if(haulingSet==null) {
-                var set=new HashSet<ChoreType>();
-                foreach(var t in Db.Get().ChoreGroups.Hauling.choreTypes) if(t!=null)set.Add(t);
-                set.Add(Db.Get().ChoreTypes.StorageFetch);
-                set.Add(Db.Get().ChoreTypes.Fetch);
-                haulingSet=set;
-            }
-            return haulingSet.Contains(type);
-        }
         internal static float CellDist(int a,int b) {
             int w=Grid.WidthInCells;
             int dx=a%w-b%w,dy=a/w-b/w;
@@ -131,9 +119,7 @@ namespace SingularitySupplier {
                 for(int i=0;i<buffer.Count;i++) {
                     var f=buffer[i].obj as FetchChore;
                     if(f!=null && !f.isNull && !f.isComplete && f.destination!=null && f.provider is GlobalChoreProvider &&
-                       (f.automatable==null || !f.automatable.GetAutomationOnly()) &&
-                       (f.destination.automatable==null || !f.destination.automatable.GetAutomationOnly()) &&
-                       IsHaulingType(f.choreType))
+                       OrderLease.Manual(f))
                         orders.Add(f);
                 }
                 buffer.Clear();

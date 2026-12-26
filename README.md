@@ -1,6 +1,12 @@
-# 奇点供应 · Singularity Supplier 1.5.2
+# 奇点供应 · Singularity Supplier 1.5.3
 
 [最新正式发布包（GitHub Releases）](https://github.com/HeroineOY/SingularitySupplier/releases/latest) · [稳定性审查与实机清单](STABILITY.md) · [开源协议 (MIT)](LICENSE)
+
+### v1.5.3 稳定性修复
+
+- 主黑洞和中子星仅接原版复制人的供应、搬运和指定清空任务。取货与送货均遵循人工操作权限，运输装载器关闭“允许人力操控”时拒绝配送。保留奇点穿越人造结构的能力，不检查复制人步行路径。
+- 订单取消或筛选条件改变时重新核对需求。按来源优先级和清扫状态独立预留存货，读档与实际交付前重新校验。旧存档缺少在途物品信息时，仓内物资重新参与正常派单。
+- 地形改变后检查剩余整条路径。后续拐点封闭时绕路，无路时释放任务和预留。
 
 v1.5.2 根治黑洞“移动一下停顿一下”鬼畜抖动并全面升级飞行控制算法：
 - **根治自预留自取消死循环（最直接根因）**（[Orders.cs](src/Orders.cs) / [SupplyDock.cs](src/SupplyDock.cs) / [Neutrons.cs](src/Neutrons.cs)）：此前黑洞/中子星调用 `source.Reserve()` 预留整堆物资后，原版 `UnreservedFetchAmount` 立即归零，0.2 秒后 `ValidGather()` / `ValidJob()` 调用 `EligibleSource()` 误判为“已被他人占满”而反复 `Abort()`，造成“飞 0.2 s → 急停 → 0.5 s 后重接同一堆 → 再急停”的鬼畜死循环；现为己方已预留物品增加 `alreadyReserved` 校验分支（在途检查 `FetchTotalAmount > 0`，到点先 `Unreserve()` 再校验 `UnreservedFetchAmount`），彻底消除自冲突。

@@ -70,7 +70,7 @@ namespace SingularitySupplier {
             GameObject cargoItem;
             Tag cargoTag;
             float cargoMass;
-            int cargoMaxRank=10;
+            readonly HoldStock.Claim cargoClaim=new HoldStock.Claim();
             bool wirelessDelivery,jobSweepOnly,visInit;
             string cargoName,targetName,taskLabel;
             Flight.NeutronView view;
@@ -79,15 +79,7 @@ namespace SingularitySupplier {
                 this.dock=dock;this.slot=slot;
             }
             internal bool IsBusy { get { return mode==Mode.Collect || mode==Mode.Deliver || mode==Mode.Empty; } }
-            internal float ReservedMass { get { return mode==Mode.Deliver && cargoMass>0.0005f?cargoMass:0f; } }
-            internal int ReservedMaxRank { get { return cargoMaxRank; } }
             Vector3 VisualPos { get { return view!=null?view.CurrentPos:(visInit?visPos:position); } }
-            internal float ReservedMassFor(Tag tag) {
-                return mode==Mode.Deliver && cargoTag==tag && cargoMass>0.0005f?cargoMass:0f;
-            }
-            internal float SweepReservedMassFor(Tag tag) {
-                return mode==Mode.Deliver && jobSweepOnly && cargoTag==tag && cargoMass>0.0005f?cargoMass:0f;
-            }
             int Cell { get { return Grid.PosToCell(position); } }
 
             internal void WakeNow() {
@@ -152,7 +144,7 @@ namespace SingularitySupplier {
                 if(lease!=null)lease.Taken=false;
                 lease=null;job=null;empty=null;source=null;requested=0;stall=0;
                 goal=-1;route.Clear();waypoint=0;routeRevision=-1;
-                cargoItem=null;cargoTag=Tag.Invalid;cargoMass=0f;cargoMaxRank=10;wirelessDelivery=false;jobSweepOnly=false;
+                cargoItem=null;cargoTag=Tag.Invalid;cargoMass=0f;cargoClaim.Release();wirelessDelivery=false;jobSweepOnly=false;
                 cargoName=null;targetName=null;taskLabel=null;
                 if(mode!=Mode.Inactive)mode=Mode.Orbit;
             }
@@ -174,8 +166,8 @@ namespace SingularitySupplier {
                 if(mode==Mode.Empty)
                     return OrderLease.CanEmpty(empty,lease) && dock.Enabled(empty.choreType.Id) &&
                            Grid.PosToCell(empty.gameObject)==goal;
-                bool sweepOnly;
-                return job!=null && OrderLease.AllowsChore(job,dock.Enabled,out sweepOnly) && OrderLease.Ready(job,lease) &&
+                return OrderLease.StillAllowed(job,dock.Enabled,jobSweepOnly) && OrderLease.Ready(job,lease) &&
+                       (mode!=Mode.Deliver || (dock.AllowedDelivery(cargoClaim,job,jobSweepOnly) && Grid.PosToCell(job.destination)==goal)) &&
                        (mode!=Mode.Collect || (source!=null && OrderLease.EligibleSource(source,jobSweepOnly,dock.hold,ticket>=0) && dock.SourceCell(source)==goal));
             }
 
@@ -184,6 +176,7 @@ namespace SingularitySupplier {
             //   2. EmptyStorage chores
             //   3. World fallback (Collect -> Deliver) when hold lacks the needed material
             bool TryDispatch(int parentWorld) {
+                if(dock.flushRequested || !dock.working || dock.tonnes<=0f)return false;
                 int start=StartCell;
                 var orders=dock.index.Orders(parentWorld);
 
@@ -204,8 +197,9 @@ namespace SingularitySupplier {
                         lease=OrderLease.Claim(f);
                         if(lease==null){ReleaseAll();continue;}
                         dock.searchCursor=(idx+1)%orders.Count;
+                        if(!dock.ReserveStock(cargoClaim,mTag,mKg,f,sweepOnly)){ReleaseAll();continue;}
                         job=f;tripTonnes=dock.tonnes;wirelessDelivery=true;jobSweepOnly=sweepOnly;
-                        cargoItem=mGo;cargoTag=mTag;cargoMass=mKg;cargoMaxRank=DestMaxSourceRank(f.destination);cargoName=mName;
+                        cargoItem=mGo;cargoTag=mTag;cargoMass=mKg;cargoName=mName;
                         targetName=OrderLease.ObjectName(f.destination);
                         taskLabel=OrderLease.ChoreTitle(f);
                         return true;
@@ -241,7 +235,7 @@ namespace SingularitySupplier {
                     if(f==null || f.destination==dock.hold || !OrderLease.AllowsChore(f,dock.Enabled,out sweepOnly) || !OrderLease.Ready(f,null))continue;
                     int to=Grid.PosToCell(f.destination);
                     if(!dock.field.Reaches(start,to,dock.index.Revision))continue;
-                    float limit=Math.Min(dock.tonnes*1000f,OrderLease.Room(f.destination));
+                    float limit=Math.Min(dock.hold.RemainingCapacity(),Math.Min(dock.tonnes*1000f,OrderLease.Room(f.destination)));
                     if(limit<=0f)continue;
                     Pickupable best=null;
                     float bestCost=float.MaxValue,quantity=0f;
@@ -284,11 +278,10 @@ namespace SingularitySupplier {
                 Unreserve();
                 if(!ValidJob() || !OrderLease.Eligible(source,job,jobSweepOnly) || dock.SourceCell(source)!=arrivedGoal ||
                    (position-dock.Point(arrivedGoal)).sqrMagnitude>0.55f*0.55f){Abort();return;}
-                float kg=OrderLease.Quantity(source,job,Math.Min(requested,OrderLease.Room(job.destination)));
+                float kg=OrderLease.Quantity(source,job,Math.Min(dock.hold.RemainingCapacity(),Math.Min(requested,OrderLease.Room(job.destination))));
                 int to=Grid.PosToCell(job.destination);
                 if(kg<=0f || !RouteTo(to,Mode.Deliver)){Abort();return;}
                 int srcRank=SourcePriorityRank(source);
-                int destMaxRank=DestMaxSourceRank(job.destination);
                 Tag itemTag=source.KPrefabID!=null?source.KPrefabID.PrefabTag:Tag.Invalid;
                 string itemName=OrderLease.ObjectName(source);
                 bool wasSweep=jobSweepOnly;
@@ -301,7 +294,7 @@ namespace SingularitySupplier {
                     Abort();return;
                 }
                 float actual=chunk.FetchTotalAmount;
-                cargoItem=chunk.gameObject;cargoTag=itemTag;cargoMass=actual;cargoMaxRank=destMaxRank;cargoName=itemName;
+                cargoItem=chunk.gameObject;cargoTag=itemTag;cargoMass=actual;cargoName=itemName;
                 TransferFx.SpawnNeutronGather(dock.index.id,srcPos,fxOrigin);
                 Feedback.PopCollect(dock.index.id,dock.transform,srcPos,chunk.gameObject,itemTag,itemName,actual);
                 var stored=dock.hold.Store(chunk.gameObject,true,false,false,false);
@@ -310,6 +303,7 @@ namespace SingularitySupplier {
                 dock.holdIdleTime=0f;
                 source=null;
                 dock.Debit(Balance.Gather(actual)*Balance.Rate(tripTonnes));
+                if(!dock.ReserveStock(cargoClaim,itemTag,actual,job,wasSweep)){Abort();return;}
                 // Grab additional nearby needed piles into shared hold with Blue-White pulsar beams!
                 float remBudget=Math.Max(0f,tripTonnes*1000f-actual);
                 if(remBudget>0.0005f) {
@@ -326,18 +320,11 @@ namespace SingularitySupplier {
                 Vector3 destPos=dock.Point(arrivedGoal);
                 Vector3 fxOrigin=VisualPos;
                 string dName=targetName??OrderLease.ObjectName(job.destination);
-                bool wasSweep=jobSweepOnly;
-                int maxRank=DestMaxSourceRank(job.destination);
                 float rateT=tripTonnes;
-                var extracted=OrderLease.ExtractForDelivery(dock.hold,cargoItem,cargoTag,cargoMass,job);
-                if(extracted==null){Abort();return;}
-                float delivered=extracted.FetchTotalAmount;
-                string iName=cargoName??OrderLease.ObjectName(extracted);
-                Tag iTag=cargoTag.IsValid?cargoTag:(extracted.KPrefabID!=null?extracted.KPrefabID.PrefabTag:Tag.Invalid);
-                GameObject itemRef=extracted.gameObject;
-                string tLabel=taskLabel;
-                if(!OrderLease.Deliver(job,lease,dock.hold,extracted,delivered,cargoMass)){Abort();return;}
-                dock.RecordHoldOut(iTag,maxRank,delivered,wasSweep);
+                float delivered;GameObject itemRef;
+                string iName=cargoName,tLabel=taskLabel;
+                Tag iTag=cargoTag;
+                if(!dock.SendFromHold(job,lease,cargoClaim,cargoItem,cargoTag,cargoMass,jobSweepOnly,out itemRef,out delivered)){Abort();return;}
                 // Wireless delivery charges travel + deliver only (Black Hole already paid bulk Gather).
                 dock.Debit(Balance.Deliver()*Balance.Rate(rateT));
                 TransferFx.SpawnNeutronDeliver(dock.index.id,fxOrigin,destPos);
@@ -358,7 +345,7 @@ namespace SingularitySupplier {
                 else if(mode==Mode.Empty) {
                     Transform tTf=empty!=null && empty.gameObject!=null?empty.gameObject.transform:null;
                     string bName=targetName??(tTf!=null?OrderLease.ObjectName(tTf):"");
-                    if(OrderLease.Empty(empty,lease)) {
+                    if(ValidJob() && OrderLease.Empty(empty,lease)) {
                         dock.Debit(Balance.Empty*Balance.Rate(tripTonnes));
                         Feedback.PopEmpty(dock.index.id,tTf,bName);
                         dock.RecordCompletion(Texts.Get("EMPTY"),bName,0f,"");
@@ -432,8 +419,7 @@ namespace SingularitySupplier {
                         return;
                     }
                     if(waypoint<route.Count && (dock.index.Revision!=routeRevision || !dock.index.Open(Cell))) {
-                        int targetCell=route[waypoint];
-                        if(!dock.field.LineOpen(Cell,targetCell)) {
+                        if(!dock.field.PathOpen(Cell,route,waypoint)) {
                             if(!RouteTo(goal,mode)){Abort();return;}
                         } else routeRevision=dock.index.Revision;
                     }

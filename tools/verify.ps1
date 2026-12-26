@@ -4,7 +4,7 @@ Push-Location (Split-Path $PSScriptRoot)
 try {
     New-Item -ItemType Directory -Path tools\work -Force | Out-Null
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    & $csc /nologo /codepage:65001 /optimize+ /out:tools\work\OrderChecks.exe tools\OrderChecks.cs src\Orders.cs
+    & $csc /nologo /codepage:65001 /optimize+ /out:tools\work\OrderChecks.exe tools\OrderChecks.cs tools\HoldChecks.cs src\Orders.cs src\HoldStock.cs src\VoidHold.cs
     if ($LASTEXITCODE) { throw 'Order test compilation failed' }
     & .\tools\work\OrderChecks.exe
     if ($LASTEXITCODE) { throw 'Order regression failed' }

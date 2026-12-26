@@ -75,6 +75,13 @@ static partial class Verify {
         Require(map.BuildSmooth(102,187,2,path) && path.Count==1 && path[0]==187,"smooth direct");
         blocked.Add(103);
         Require(map.BuildSmooth(102,104,3,path) && path.Count>=2 && path[path.Count-1]==104 && !path.Contains(103),"smooth detour");
+        var dynamicMap=new RouteField(20,10,0,20,c=>!blocked.Contains(c));
+        blocked.Clear();
+        for(int y=0;y<7;y++)blocked.Add(8+y*20);
+        Require(dynamicMap.BuildSmooth(62,77,1,path) && path.Count>=3,"multi-turn route");
+        blocked.Add(path[1]);
+        Require(dynamicMap.LineOpen(62,path[0]) && !dynamicMap.PathOpen(62,path,0),"blocked later waypoint");
+        Require(dynamicMap.BuildSmooth(62,77,2,path) && dynamicMap.PathOpen(62,path,0),"reroute after distant blockage");
         blocked.Clear();
         Require(Balance.Capacity==3000000 && Math.Abs(Balance.Total(10000,20,10)-2800/3d)<1e-6 &&
             Math.Abs(Balance.Total(10000,20,10000)-2800000/3d)<1e-5 &&

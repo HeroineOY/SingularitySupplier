@@ -83,14 +83,21 @@ namespace SingularitySupplier {
                 return f.requiredTag==GameTags.Garbage?types.Transport.Id:types.StorageFetch.Id;
             return f.choreType.Id;
         }
-        // Evaluates whether a dock's toggles allow this FetchChore, and whether only
-        // sweep-marked (GameTags.Garbage) items may fulfill it.
+        // Use the native chore objects, not a mod's display name or Hauling group membership.
+        internal static bool SupportedFetch(ChoreType type) {
+            if(type==null)return false;
+            var t=Db.Get().ChoreTypes;
+            return type==t.Fetch || type==t.StorageFetch || type==t.Transport || type==t.FetchCritical ||
+                type==t.RepairFetch || type==t.MachineFetch || type==t.ResearchFetch || type==t.FarmFetch ||
+                type==t.FabricateFetch || type==t.CookFetch || type==t.PowerFetch || type==t.BuildFetch ||
+                type==t.RanchingFetch || type==t.FoodFetch || type==t.DoctorFetch || type==t.EquipmentFetch;
+        }
         public static bool AllowsChore(FetchChore f,Func<string,bool> enabled,out bool sweepOnly) {
             sweepOnly=false;
-            if(f==null || f.choreType==null)return false;
+            if(f==null || !SupportedFetch(f.choreType))return false;
             var types=Db.Get().ChoreTypes;
             if(f.choreType==types.StorageFetch || f.choreType==types.Fetch) {
-                if(f.requiredTag==GameTags.Garbage) {
+                if(f.requiredTag==GameTags.Garbage || (f.destination!=null && f.destination.GetOnlyFetchMarkedItems())) {
                     sweepOnly=true;
                     return enabled(types.Transport.Id);
                 }
@@ -104,12 +111,29 @@ namespace SingularitySupplier {
                 }
                 return false;
             }
-            sweepOnly=f.requiredTag==GameTags.Garbage;
+            sweepOnly=f.requiredTag==GameTags.Garbage || (f.destination!=null && f.destination.GetOnlyFetchMarkedItems());
             return enabled(f.choreType.Id);
         }
         static bool Live(Chore f) {
             return f!=null && !f.isNull && !f.isComplete && f.provider is GlobalChoreProvider && f.choreType!=null &&
                    f.gameObject!=null && f.driver==null && f.overrideTarget==null;
+        }
+        // Duplicant mode only. A loader with a missing automation component must fail closed.
+        internal static bool Manual(Storage storage) {
+            if(storage==null)return false;
+            var control=storage.automatable;
+            if(control==null)control=storage.GetComponent<Automatable>();
+            return control!=null ? control.AllowedByAutomation(false) : storage.GetComponent<SolidConduitInbox>()==null;
+        }
+        internal static bool Manual(FetchChore f) {
+            return f!=null && SupportedFetch(f.choreType) && (f.automatable==null || f.automatable.AllowedByAutomation(false)) && Manual(f.destination);
+        }
+        internal static bool StillAllowed(FetchChore f,Func<string,bool> enabled,bool originalSweep) {
+            bool sweep;
+            return AllowsChore(f,enabled,out sweep) && sweep==originalSweep;
+        }
+        internal static bool GatherAllowed(FetchChore f,Func<string,bool> enabled,bool sweepOnly) {
+            return StillAllowed(f,enabled,sweepOnly) && Ready(f,null) && Room(f.destination)>0.0005f;
         }
         public static bool Ready(Chore f,OrderLease owner) {
             if(!Live(f) || !f.IsValid())return false;
@@ -118,9 +142,11 @@ namespace SingularitySupplier {
                 if(fetch.destination==null || fetch.fetcher!=null ||
                    fetch.destination.IsFull() || !Positive(fetch.AmountWaitingToFetch()))return false;
                 // Strictly enforce Duplicant manual-use gating (e.g. Conveyor Loader "Allow Manual Use" off).
-                if((fetch.automatable!=null && fetch.automatable.GetAutomationOnly()) ||
-                   (fetch.destination.automatable!=null && fetch.destination.automatable.GetAutomationOnly()))return false;
+                if(!Manual(fetch))return false;
             }
+            return Preconditions(f,owner);
+        }
+        static bool Preconditions(Chore f,OrderLease owner) {
             var cp=ChorePreconditions.instance;
             bool owned=owner==null;
             foreach(var p in f.GetPreconditions()) {
@@ -131,6 +157,7 @@ namespace SingularitySupplier {
                     if(gate==owner && gate.Taken)owned=true;
                 }
                 var auto=p.data as Automatable;
+                if(id==cp.HasSkillPerk.id || (id==cp.IsAllowedByAutomation.id && auto==null))return false;
                 if(auto!=null && !auto.AllowedByAutomation(false))return false;
                 var op=p.data as Operational;
                 if(op!=null && ((id==cp.IsOperational.id && !op.IsOperational) ||
@@ -144,6 +171,8 @@ namespace SingularitySupplier {
         }
         public static bool CanEmpty(Chore c,OrderLease owner) {
             if(!Live(c) || c.choreType!=Db.Get().ChoreTypes.EmptyStorage || c is FetchChore)return false;
+            var control=c.gameObject.GetComponent<Automatable>();
+            if(control!=null && !control.AllowedByAutomation(false))return false;
             var work=c.target as Workable;
             // Restrict instant completion to the vanilla storage actions that accept
             // no worker. Story objects and skill-gated pipe operations share this ID.
@@ -157,7 +186,7 @@ namespace SingularitySupplier {
             var begin=Begin.GetValue(c) as Action<Chore>;
             bool started=false;
             if(begin!=null){started=true;begin(c);}
-            if(!Live(c) || work==null || work.worker!=null) {
+            if(!CanEmpty(c,owner) || work==null || work.worker!=null) {
                 if(started && c!=null && !c.isComplete) {
                     var end=End.GetValue(c) as Action<Chore>;
                     if(end!=null)end(c);
@@ -176,19 +205,8 @@ namespace SingularitySupplier {
             return kg;
         }
         internal static bool Eligible(Pickupable p,FetchChore f,bool sweepOnly) {
-            if(p==null || p.KPrefabID==null || p.IsEntombed || p.PrimaryElement==null ||
-                p.UnreservedFetchAmount<=0 || p.storage==f.destination)return false;
-            var id=p.KPrefabID;
-            if(sweepOnly && !id.HasTag(GameTags.Garbage))return false;
-            if(id.HasTag(GameTags.StoredPrivate)||id.HasTag(GameTags.Creatures.ReservedByCreature)||
-                id.HasTag(GameTags.Creature)||id.HasTag(GameTags.BaseMinion)||id.HasTag(GameTags.MarkedForMove))return false;
-            if(p.storage!=null && (!p.storage.allowItemRemoval || p.storage.GetComponent<SupplyDock>()!=null ||
-                (p.storage.automatable!=null && p.storage.automatable.GetAutomationOnly())))return false;
-            if(!FetchManager.IsFetchablePickup(p,f,f.destination))return false;
-            var eq=p.GetComponent<Equippable>();
-            if(eq!=null && eq.isEquipped)return false;
-            var sm=p.GetSMI<FetchableMonitor.Instance>();
-            return sm==null || !sm.sm.forceUnfetchable.Get(sm);
+            return f!=null && f.destination!=null && EligibleSource(p,sweepOnly,f.destination) &&
+                FetchManager.IsFetchablePickup(p,f,f.destination);
         }
         internal static bool Eligible(Pickupable p,FetchChore f) {
             bool sweepOnly=f!=null && (f.requiredTag==GameTags.Garbage || f.choreType==Db.Get().ChoreTypes.StorageFetch);
@@ -202,8 +220,8 @@ namespace SingularitySupplier {
             if(sweep && !id.HasTag(GameTags.Garbage))return false;
             if(id.HasTag(GameTags.StoredPrivate)||id.HasTag(GameTags.Creatures.ReservedByCreature)||
                 id.HasTag(GameTags.Creature)||id.HasTag(GameTags.BaseMinion)||id.HasTag(GameTags.MarkedForMove))return false;
-            if(p.storage!=null && (!p.storage.allowItemRemoval || p.storage.GetComponent<SupplyDock>()!=null ||
-                (p.storage.automatable!=null && p.storage.automatable.GetAutomationOnly())))return false;
+            if(p.storage!=null && (!p.storage.allowItemRemoval || !Manual(p.storage) ||
+                p.storage.GetComponent<SupplyDock>()!=null))return false;
             var eq=p.GetComponent<Equippable>();
             if(eq!=null && eq.isEquipped)return false;
             var sm=p.GetSMI<FetchableMonitor.Instance>();
@@ -267,14 +285,15 @@ namespace SingularitySupplier {
         // StandardChoreBase.End skips onEnd when driver == null, so rollbacks after
         // onBegin must invoke onEnd directly (restoring FetchOrder2._UnfetchedAmount)
         // without killing healthy chores whose onBegin was null or non-FetchOrder2.
-        internal static bool Deliver(FetchChore order,OrderLease owner,Storage hold,Pickupable pickup,float kg,float carried) {
+        internal static bool Deliver(FetchChore order,OrderLease owner,Storage hold,Pickupable pickup,float kg,float carried,
+            Func<bool> authorized=null) {
             if(hold==null || pickup==null)return false;
             var item=pickup.gameObject;
             bool started=false,handedOff=false,mutated=false;
             float prevAmount=0f;
             Pickupable prevTarget=null;
             try {
-                if(owner==null || order==null || !Ready(order,owner) || !Matches(pickup,order) ||
+                if(owner==null || order==null || !Ready(order,owner) || (authorized!=null && !authorized()) || !Matches(pickup,order) ||
                    pickup.PrimaryElement==null || (pickup.storage!=null && pickup.storage!=hold))return false;
                 Storage dest=order.destination;
                 float limit=Math.Min(carried,Math.Min(Room(dest),Math.Min(order.originalAmount,order.AmountWaitingToFetch())));
@@ -287,14 +306,15 @@ namespace SingularitySupplier {
                 order.fetchTarget=pickup;
                 if(!Live(order) || dest==null || pickup==null || order.amount!=kg || !(kg<=order.originalAmount))return false;
                 if(begin!=null){started=true;begin(order);}
-                if(!Live(order) || dest==null || hold==null || pickup==null || item==null)return false;
+                if(!Live(order) || dest==null || hold==null || pickup==null || item==null ||
+                   order.destination!=dest || !Manual(order) || !Preconditions(order,owner) || (authorized!=null && !authorized()))return false;
                 if(pickup.storage!=null && pickup.storage!=hold)return false;
                 if(hold.items.Contains(item))hold.Remove(item,true);
                 // Storage.Remove removes the list entry but may leave pickup.storage set until Store.
                 if(!Live(order) || dest==null || hold==null || pickup==null || item==null ||
                    (pickup.storage!=null && pickup.storage!=hold) || hold.items.Contains(item) ||
                    order.destination!=dest || pickup.PrimaryElement==null || kg!=pickup.FetchTotalAmount ||
-                   !(kg<=Room(dest)))return false;
+                   !(kg<=Room(dest)) || !Manual(order) || !Preconditions(order,owner) || (authorized!=null && !authorized()))return false;
                 handedOff=true;
                 var stored=dest.Store(item,true,false,true,false);
                 if(Live(order) && dest!=null) {

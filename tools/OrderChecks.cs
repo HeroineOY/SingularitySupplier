@@ -17,7 +17,9 @@ namespace HarmonyLib {
 namespace UnityEngine {
     class GameObject {
         public Pickupable p;
-        public T GetComponent<T>() where T:class {return p as T;}
+        public Automatable control;
+        public SolidConduitInbox loader;
+        public T GetComponent<T>() where T:class {return p as T ?? control as T ?? loader as T;}
     }
     class Component {
         public string name;
@@ -26,6 +28,14 @@ namespace UnityEngine {
     }
 }
 class Tag {
+    public string Name;
+    public Tag(){}
+    public Tag(string name){Name=name;IsValid=true;}
+    public static readonly Tag Invalid=new Tag();
+    public override bool Equals(object other){return ReferenceEquals(this,other) || (Name!=null && other is Tag && ((Tag)other).Name==Name);}
+    public override int GetHashCode(){return Name!=null?Name.GetHashCode():base.GetHashCode();}
+    public static bool operator==(Tag a,Tag b){return object.Equals(a,b);}
+    public static bool operator!=(Tag a,Tag b){return !object.Equals(a,b);}
     public bool IsValid;
     public string ProperName(){return "";}
 }
@@ -37,6 +47,9 @@ static class GameTags {
 class ChoreType {public string Id,Name;}
 class Db {
     static readonly Db inst=new Db();
+    public ChoreType BuildFetch=new ChoreType{Id="BuildFetch",Name="BuildFetch"};
+    public ChoreType FetchCritical,RepairFetch,MachineFetch,ResearchFetch,FarmFetch,FabricateFetch,CookFetch,
+        PowerFetch,RanchingFetch,FoodFetch,DoctorFetch,EquipmentFetch;
     public ChoreType StorageFetch=new ChoreType{Id="StorageFetch",Name="StorageFetch"};
     public ChoreType Fetch=new ChoreType{Id="Fetch",Name="Fetch"};
     public ChoreType EmptyStorage=new ChoreType{Id="EmptyStorage",Name="EmptyStorage"};
@@ -64,7 +77,7 @@ class Chore:Component {
     public List<Entry> GetPreconditions(){return entries;}
     public void AddPrecondition(Precondition p,object o){entries.Add(new Entry{condition=p,data=o});}
     public bool isNull,isComplete;
-    public ChoreType choreType=new ChoreType{Id="BuildFetch",Name="BuildFetch"};
+    public ChoreType choreType=Db.Get().BuildFetch;
     public object provider=new GlobalChoreProvider(),driver,overrideTarget,target;
     public bool IsValid(){if(gameObject==null)throw new Exception("Invalid target");return true;}
     public virtual void Cancel(string reason){provider=null;}
@@ -90,7 +103,7 @@ class StandardChoreBase:Chore {
 class FetchChore:StandardChoreBase {
     public enum MatchCriteria { MatchID }
     public MatchCriteria criteria;
-    public static Tag material=new Tag{IsValid=true};
+    public static Tag material=new Tag("Granite");
     public HashSet<Tag> tags=new HashSet<Tag>{material};
     public Tag requiredTag=new Tag(),tagsFirst;
     public Tag[] forbiddenTags=new Tag[0];
@@ -104,6 +117,8 @@ class FetchChore:StandardChoreBase {
 class ChorePreconditions {
     public static ChorePreconditions instance=new ChorePreconditions();
     public Chore.Precondition IsOperational,IsFunctional;
+    public Chore.Precondition IsAllowedByAutomation=new Chore.Precondition{id="IsAllowedByAutomation"};
+    public Chore.Precondition HasSkillPerk=new Chore.Precondition{id="HasSkillPerk"};
 }
 class Operational {public bool IsOperational,IsFunctional;}
 class Deconstructable {public bool IsMarkedForDeconstruction(){return false;}}
@@ -116,7 +131,7 @@ class Workable {
 class DropAllWorkable:Workable {}
 class DropToUserCapacity:Workable {}
 class Dumpable:Workable {}
-class SupplyDock {}
+class SolidConduitInbox {}
 class Equippable {public bool isEquipped;}
 class KSelectable {public string GetName(){return "";}}
 class KPrefabID {public Tag PrefabTag=FetchChore.material;public bool HasTag(Tag t){return t==PrefabTag;}}
@@ -126,7 +141,10 @@ class FetchableMonitor {
 static class FetchManager {public static bool IsFetchablePickup(Pickupable p,FetchChore f,Storage s){return true;}}
 interface IUserControlledCapacity {bool ControlEnabled();bool WholeValues{get;}float UserMaxCapacity{get;}}
 class Storage:Component {
-    public bool allowItemRemoval;
+    public bool allowItemRemoval,onlyMarked,ignoreSourcePriority,ShouldOnlyTransferFromLowerPriority;
+    public int storageNetworkID=-1;
+    public PrioritySetting masterPriority=new PrioritySetting();
+    public bool GetOnlyFetchMarkedItems(){return onlyMarked;}
     public Automatable automatable;
     public float capacity=10000000;
     public List<GameObject> items=new List<GameObject>();
@@ -324,7 +342,45 @@ class OrderChecks {
         fullReserved.FetchTotalAmount=0f;
         Check(!OrderLease.EligibleSource(fullReserved,false,null,true),"Depleted self-reserved pile must fail");
     }
+    static void ManualOnly() {
+        var unknown=new FetchChore{choreType=new ChoreType{Id="BuildFetch"}};
+        bool sweep;
+        Check(!OrderLease.AllowsChore(unknown,id=>true,out sweep) && !OrderLease.Ready(unknown,null),"Reject unrecognized chore");
+        var skilled=new FetchChore();
+        skilled.AddPrecondition(ChorePreconditions.instance.HasSkillPerk,new object());
+        Check(!OrderLease.Ready(skilled,null),"Do not impersonate skilled workers");
+        var marked=new FetchChore{choreType=Db.Get().StorageFetch};
+        marked.destination.onlyMarked=true;
+        Check(!OrderLease.AllowsChore(marked,id=>id=="StorageFetch",out sweep),"Live sweep-only setting");
+        Check(!OrderLease.StillAllowed(new FetchChore{choreType=Db.Get().StorageFetch},id=>id=="Transport",false),"Toggle in flight");
+        var cancelled=new FetchChore{choreType=Db.Get().StorageFetch};
+        Check(OrderLease.GatherAllowed(cancelled,id=>true,false),"new active bin");
+        cancelled.Cancel("in flight");
+        Check(!OrderLease.GatherAllowed(cancelled,id=>true,false),"do not gather on stale demand");
+        var restricted=new OrderChecks(400);
+        var data=new Automatable{automationOnly=false};
+        restricted.f.AddPrecondition(ChorePreconditions.instance.IsAllowedByAutomation,data);
+        restricted.hold.onRemove=delegate {data.automationOnly=true;};
+        Check(!restricted.Send(restricted.p,400) && restricted.hold.MassStored()==400,"manual precondition revoked before Store");
+        var empty=new StandardChoreBase{choreType=Db.Get().EmptyStorage,target=new DropAllWorkable()};
+        empty.gameObject.control=new Automatable();
+        Check(!OrderLease.CanEmpty(empty,null),"Automation-only empty");
+        for(int phase=0;phase<5;phase++) {
+            var t=new OrderChecks(400);
+            var go=t.f.destination.gameObject;
+            go.loader=new SolidConduitInbox();
+            var control=new Automatable{automationOnly=phase==1};
+            if(phase!=0)go.control=control;
+            if(phase==2)t.f.onBegin+=delegate {control.automationOnly=true;};
+            if(phase==3)t.hold.onRemove=delegate {control.automationOnly=true;};
+            Check(t.Send(t.p,400)==(phase==4),"Loader permission phase "+phase);
+            Check(t.hold.MassStored()==(phase==4?0:400) && t.f.destination.MassStored()==(phase==4?400:0),"Loader rollback "+phase);
+        }
+        Console.WriteLine("OK manual work only: loader permissions, callback revocation, task whitelist, empty, sweep settings");
+    }
     static void Main(){
+        ManualOnly();
+        SupplyDock.CheckHold();
         Check(OrderLease.Supported,"OrderLease reflection supported");
         for(int stage=0;stage<10;stage++)Interrupt(stage);
         var t=new OrderChecks(400);

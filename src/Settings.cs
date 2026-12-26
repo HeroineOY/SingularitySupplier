@@ -321,7 +321,8 @@ namespace SingularitySupplier {
             var list=new List<KeyValuePair<string,string>>();
             var seen=new HashSet<string>();
             foreach(var type in types)
-                if(type!=null && seen.Add(type.Id))list.Add(new KeyValuePair<string,string>(type.Id,type.Name));
+                if(type!=null && (OrderLease.SupportedFetch(type) || type==Db.Get().ChoreTypes.EmptyStorage) &&
+                    seen.Add(type.Id))list.Add(new KeyValuePair<string,string>(type.Id,type.Name));
             var storeType=Db.Get().ChoreTypes.StorageFetch;
             if(storeType!=null && seen.Add(storeType.Id))
                 list.Add(new KeyValuePair<string,string>(storeType.Id,Texts.Get("STORE_MAT")));
