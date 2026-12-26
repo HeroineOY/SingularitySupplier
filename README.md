@@ -1,6 +1,13 @@
-# 奇点供应 · Singularity Supplier 1.6.1
+# 奇点供应 · Singularity Supplier 1.6.2
 
 [最新正式发布包（GitHub Releases）](https://github.com/HeroineOY/SingularitySupplier/releases/latest) · [稳定性审查与实机清单](STABILITY.md) · [开源协议 (MIT)](LICENSE)
+
+### v1.6.2 派单与飞行修复
+
+- [主舰和中子星共用选料逻辑](src/Sources.cs)。耗尽扫描预算后轮换到下一种材料，并按订单和材料记录物堆进度。同格同成本时优先选实际能运得更多的堆，仍可接尾单。清扫列表每轮只查一次。
+- 集货、附近批吸、在途换绑与需求求和均核对来源等级。联仓物资仍可用于合规的机器供应。
+- [共享仓](src/VoidHold.cs) 按实物用双精度累计公斤，避免原版整数克换算在大容量时越界。[飞行](src/Movement.cs) 对实际跨格步、回拉和停靠检查封角，保留惯性转弯。
+- 保留原有建筑 ID、21 个存档字段、计费与画面。新增游标和质量缓存仅在运行时存在。安装前请备份存档，旧档可直接使用。
 
 ### v1.6.1 审查热修
 

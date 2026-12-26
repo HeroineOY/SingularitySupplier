@@ -55,7 +55,38 @@ namespace SingularitySupplier {
             }
             throw new Exception("flight timed out");
         }
+        void RandomRoutes(bool neutron) {
+            index=this;
+            var random=new Random(111);
+            var path=new List<int>();
+            int reached=0;
+            for(int caseId=0;caseId<2000;caseId++) {
+                walls.Clear();
+                for(int i=0;i<200;i++)
+                    if(i%20==0 || i%20==19 || i<20 || i>=180 || random.Next(100)<22)walls.Add(i);
+                walls.Remove(22);walls.Remove(177);
+                field=new RouteField(20,10,0,20,Open);
+                if(!field.BuildSmooth(22,177,Revision,path))continue;
+                Vector3 pos=Point(22);
+                int next=0,version=Revision;
+                float vx=0,vy=0,ax,travel;
+                for(int tick=0;tick<1200;tick++) {
+                    int prev=Grid.PosToCell(pos);
+                    var result=AdvanceFlight(1f/60,neutron,false,177,path,ref next,ref version,ref pos,ref vx,ref vy,out ax,out travel);
+                    int cell=Grid.PosToCell(pos);
+                    Check(Open(cell) && result!=FlightResult.Blocked,"blocked on static map");
+                    if(cell%20!=prev%20 && cell/20!=prev/20)
+                        Check(Open(prev/20*20+cell%20) && Open(cell/20*20+prev%20),"inertial corner cut");
+                    if(result==FlightResult.Arrived){Check(cell==177,"arrival");reached++;break;}
+                    Check(tick<1199,"random route timed out");
+                }
+            }
+            Check(reached==1702,"random map coverage");
+            Console.WriteLine("OK "+(neutron?"neutron":"main")+": "+reached+" reachable routes, no corner cuts");
+        }
         static void Main() {
+            new SupplyDock().RandomRoutes(false);
+            new SupplyDock().RandomRoutes(true);
             for(int change=0;change<3;change++) {
                 new SupplyDock().Run(false,false,change);
                 new SupplyDock().Run(false,true,change);

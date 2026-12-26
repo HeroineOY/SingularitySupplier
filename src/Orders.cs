@@ -157,8 +157,8 @@ namespace SingularitySupplier {
         // FetchManager.IsFetchablePickup) and mid-flight while our own reservation sets
         // UnreservedFetchAmount == 0 (allowing Gather to rebind seamlessly without self-aborting).
         internal static bool MatchesSource(Pickupable p,FetchChore f,bool sweepOnly,bool alreadyReserved) {
-            if(f==null || f.destination==null)return false;
             if(!alreadyReserved)return Eligible(p,f,sweepOnly);
+            if(!FitsRank(p,f))return false;
             if(!EligibleSource(p,sweepOnly,f.destination,true) || !Matches(p,f))return false;
             var id=p.KPrefabID;
             if(f.requiredTag.IsValid && !id.HasTag(f.requiredTag))return false;
@@ -249,8 +249,16 @@ namespace SingularitySupplier {
                 kg=Math.Min(kg,cap.UserMaxCapacity-target.MassStored());
             return kg;
         }
+        internal static bool FitsRank(Pickupable p,FetchChore f) {
+            return p!=null && f!=null && f.destination!=null &&
+                SupplyDock.SourcePriorityRank(p)<=SupplyDock.DestMaxSourceRank(f.destination);
+        }
         internal static bool Eligible(Pickupable p,FetchChore f,bool sweepOnly) {
+            return EligibleForRank(p,f,sweepOnly,f!=null?SupplyDock.DestMaxSourceRank(f.destination):-1);
+        }
+        internal static bool EligibleForRank(Pickupable p,FetchChore f,bool sweepOnly,int maxRank) {
             return f!=null && f.destination!=null && EligibleSource(p,sweepOnly,f.destination) &&
+                SupplyDock.SourcePriorityRank(p)<=maxRank &&
                 FetchManager.IsFetchablePickup(p,f,f.destination);
         }
         internal static bool Eligible(Pickupable p,FetchChore f) {

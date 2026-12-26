@@ -42,7 +42,7 @@ namespace SingularitySupplier {
         Flight view;
         Vector3 position,visPos,visVel,home;
         float velX,velY,steerAx;
-        int homeCell,goal=-1,waypoint,routeRevision=-1,searchCursor,sourceCursor,neutronTurn;
+        int homeCell,goal=-1,waypoint,routeRevision=-1,searchCursor,neutronTurn;
         float delay,stall,loiter,holdIdleTime;
         bool working,restore,blocked,waiting,tripped,flushRequested,gatherSweep,mainWireless,jobSweepOnly,visInit;
         readonly List<int> route=new List<int>();
@@ -65,7 +65,6 @@ namespace SingularitySupplier {
         internal bool MainDeliverEnabled {get{return mainDeliver;}}
         internal bool MainDeliversDirectly {get{return mainDeliver || appliedNeutrons<=0;}}
         internal bool FlushPending {get{return flushRequested;}}
-        internal float HoldMass {get{return hold!=null?hold.MassStored():0f;}}
 
         static void Warn(string where,Exception ex) {
             Debug.LogWarning("[SingularitySupplier] "+where+": "+ex);
@@ -95,7 +94,6 @@ namespace SingularitySupplier {
         internal int ConfiguredNeutrons {get{return neutrons;}}
         internal int SourceCell(Pickupable p){return p.storage!=null?Grid.PosToCell(p.storage):p.GetCell();}
         internal Vector3 Point(int cell){return Grid.CellToPosCCC(cell,Grid.SceneLayer.FXFront);}
-        readonly DemandIndex demand=new DemandIndex();
         readonly List<Pickupable> nearbyItems=new List<Pickupable>();
         readonly List<FetchChore> nearbyOrders=new List<FetchChore>();
         Func<string,bool> taskFilter;
@@ -267,26 +265,19 @@ namespace SingularitySupplier {
             }
             return false;
         }
-        float Deficit(Pickupable p,bool sweepOnly,int maxRank,float orderNeed) {
-            Tag tag=p.KPrefabID.PrefabTag;
-            float amount=demand.Total(p,sweepOnly)-FreeHoldMassForTag(tag,sweepOnly,10);
-            if(maxRank<10)amount=Math.Max(amount,orderNeed-FreeHoldMassForTag(tag,sweepOnly,maxRank));
-            return amount;
-        }
-
         // Shared multi-item gravitational/pulsar batch capture (one stop absorbs multiple nearby piles into hold).
         internal void GatherNearbyBatch(int parentWorld,Vector3 originPos,int originCell,float radius,int maxExtra,float remainingCapKg,float rateTonnes,bool isBlackHole) {
-            if(flushRequested || hold==null || maxExtra<=0 || remainingCapKg<=0.0005f || hold.RemainingCapacity()<=0.0005f || joules<=0 || unpaid>0)return;
+            if(flushRequested || hold==null || maxExtra<=0 || remainingCapKg<=0.0005f || HoldRoom<=0.0005f || joules<=0 || unpaid>0)return;
             var orders=index.Orders(parentWorld);
             if(orders.Count==0)return;
-            float budgetKg=Math.Min(remainingCapKg,hold.RemainingCapacity());
+            float budgetKg=Math.Min(remainingCapKg,HoldRoom);
             int captured=0;
             index.NearbySources(originCell,radius,nearbyItems);
             if(nearbyItems.Count==0)return;
             demand.Begin(orders,hold,taskFilter);
             int scanLimit=Math.Min(orders.Count,64);
             for(int n=0;n<scanLimit && captured<maxExtra;n++) {
-                if(budgetKg<=0.0005f || hold.RemainingCapacity()<=0.0005f || joules<=0 || unpaid>0)return;
+                if(budgetKg<=0.0005f || HoldRoom<=0.0005f || joules<=0 || unpaid>0)return;
                 var f=orders[n];
                 bool sweepOnly;
                 if(f==null || f.destination==hold || !OrderLease.AllowsChore(f,taskFilter,out sweepOnly) || !OrderLease.Ready(f,null))continue;
@@ -306,7 +297,7 @@ namespace SingularitySupplier {
                     float deficit=Deficit(p,sweepOnly,destMaxRank,fNeed);
                     if(deficit<=0.0005f)continue;
                     if(!field.Reaches(originCell,pCell,index.Revision))continue;
-                    float takeCap=Math.Min(budgetKg,Math.Min(deficit,hold.RemainingCapacity()));
+                    float takeCap=Math.Min(budgetKg,Math.Min(deficit,HoldRoom));
                     float kg=OrderLease.ClampScoop(p,takeCap);
                     if(kg<=0.0005f)continue;
                     if(!OrderLease.GatherAllowed(f,taskFilter,sweepOnly))break;
@@ -330,7 +321,7 @@ namespace SingularitySupplier {
                     if(isBlackHole) TransferFx.SpawnBlackHoleGather(index.id,itemPos,originPos);
                     else TransferFx.SpawnNeutronGather(index.id,itemPos,originPos);
                     Feedback.PopCollect(index.id,transform,itemPos,chunk.gameObject,pTag,itemName,actual);
-                    if(captured>=maxExtra || budgetKg<=0.0005f || hold.RemainingCapacity()<=0.0005f || joules<=0 || unpaid>0)return;
+                    if(captured>=maxExtra || budgetKg<=0.0005f || HoldRoom<=0.0005f || joules<=0 || unpaid>0)return;
                 }
             }
         }
@@ -388,18 +379,18 @@ namespace SingularitySupplier {
                 balances.Clear();ledgerDirty=itemsDirty=true;flushRequested=false;holdIdleTime=0f;
                 return;
             }
-            var tagTotals=new Dictionary<Tag,float>();
+            var tagTotals=new Dictionary<Tag,double>();
             for(int i=0;i<hold.items.Count;i++) {
                 var go=hold.items[i]; if(go==null)continue;
                 var p=go.GetComponent<Pickupable>();
                 if(p==null || p.KPrefabID==null || p.PrimaryElement==null)continue;
                 Tag t=p.KPrefabID.PrefabTag;
-                float cur;tagTotals.TryGetValue(t,out cur);
+                double cur;tagTotals.TryGetValue(t,out cur);
                 tagTotals[t]=cur+p.FetchTotalAmount;
             }
             foreach(var kv in tagTotals) {
-                float keep=ReservedForTag(kv.Key);
-                float excess=kv.Value-keep;
+                double keep=ReservedForTag(kv.Key);
+                float excess=LimitKg(kv.Value-keep);
                 if(excess<=0.0005f)continue;
                 if(keep<=0.0005f) {
                     for(int i=hold.items.Count-1;i>=0;i--) {
@@ -591,7 +582,7 @@ namespace SingularitySupplier {
         // Bulk demand gathering: aggregate unmet demand across active enabled chores
         // so one Black Hole sweep feeds all 1-3 Neutron Stars wirelessly in parallel.
         bool DispatchGather(int parentWorld) {
-            if(hold==null || hold.RemainingCapacity()<=0.0005f)return false;
+            if(hold==null || HoldRoom<=0.0005f)return false;
             var orders=index.Orders(parentWorld);
             if(orders.Count==0)return false;
             int start=Cell,budget=4096;
@@ -607,32 +598,9 @@ namespace SingularitySupplier {
                 int to=Grid.PosToCell(f.destination);
                 if(!field.Reaches(start,to,index.Revision))continue;
                 float fNeed=Math.Min(OrderLease.Room(f.destination),Math.Min(f.AmountWaitingToFetch(),f.originalAmount));
-                Pickupable best=null;
-                float bestCost=float.MaxValue,bestScoop=0f;
-                int pick=-1;
-                int orderBudget=Math.Min(budget,512);
-                foreach(Tag tag in f.tags) {
-                    var choices=index.Candidates(tag,f.criteria==FetchChore.MatchCriteria.MatchID,sweepOnly);
-                    if(choices==null)continue;
-                    int offset=choices.Count>orderBudget?sourceCursor:0;
-                    for(int i=0;i<choices.Count && orderBudget>0;i++) {
-                        var p=choices[(offset+i)%choices.Count];orderBudget--;budget--;
-                        if(orderBudget==0)sourceCursor=(offset+i+1)%choices.Count;
-                        if(p==null || !OrderLease.Eligible(p,f,sweepOnly))continue;
-                        int cell=SourceCell(p);
-                        if(!index.Open(cell))continue;
-                        float cost=WorldIndex.CellDist(start,cell)+WorldIndex.CellDist(to,cell)*0.25f;
-                        if(cost>=bestCost)continue;
-                        float deficit=Deficit(p,sweepOnly,destMaxRank,fNeed);
-                        if(deficit<=0.0005f)continue;
-                        float cap=Math.Min(tonnes*1000f,Math.Min(deficit,hold.RemainingCapacity()));
-                        float scoop=OrderLease.ClampScoop(p,cap);
-                        if(scoop<=0.0005f || !field.Reaches(start,cell,index.Revision))continue;
-                        best=p;pick=cell;bestScoop=scoop;bestCost=cost;
-                    }
-                    if(sweepOnly || orderBudget==0)break;
-                }
-                if(best!=null && RouteTo(pick,Leg.Gather)) {
+                Pickupable best;int pick;float bestScoop;
+                if(PickSource(f,sweepOnly,true,start,to,destMaxRank,Math.Min(tonnes*1000f,HoldRoom),
+                    fNeed,512,ref budget,out best,out pick,out bestScoop) && RouteTo(pick,Leg.Gather)) {
                     source=best;requested=bestScoop;tripTonnes=tonnes;gatherSweep=sweepOnly;
                     job=f;
                     cargoTag=best.KPrefabID.PrefabTag;
@@ -695,32 +663,12 @@ namespace SingularitySupplier {
                 if(f==null || f.destination==hold || !OrderLease.AllowsChore(f,taskFilter,out sweepOnly) || !OrderLease.Ready(f,null))continue;
                 int to=Grid.PosToCell(f.destination);
                 if(!field.Reaches(start,to,index.Revision))continue;
-                float limit=Math.Min(hold.RemainingCapacity(),Math.Min(tonnes*1000,OrderLease.Room(f.destination)));
+                float limit=Math.Min(HoldRoom,Math.Min(tonnes*1000,OrderLease.Room(f.destination)));
                 int destMaxRank=DestMaxSourceRank(f.destination);
                 if(limit<=0 || destMaxRank<0)continue;
-                Pickupable best=null;
-                float bestCost=float.MaxValue,quantity=0;
-                int pick=-1;
-                int orderBudget=Math.Min(budget,512);
-                foreach(Tag tag in f.tags) {
-                    var choices=index.Candidates(tag,f.criteria==FetchChore.MatchCriteria.MatchID,sweepOnly);
-                    if(choices==null)continue;
-                    int offset=choices.Count>orderBudget?sourceCursor:0;
-                    for(int i=0;i<choices.Count && orderBudget>0;i++) {
-                        var p=choices[(offset+i)%choices.Count];orderBudget--;budget--;
-                        if(orderBudget==0)sourceCursor=(offset+i+1)%choices.Count;
-                        if(p==null || !OrderLease.Eligible(p,f,sweepOnly) || SourcePriorityRank(p)>destMaxRank)continue;
-                        int cell=SourceCell(p);
-                        if(!index.Open(cell))continue;
-                        float amount=OrderLease.Quantity(p,f,limit);
-                        if(amount<=0)continue;
-                        float cost=WorldIndex.CellDist(start,cell)+WorldIndex.CellDist(to,cell);
-                        if(cost>=bestCost || !field.Reaches(start,cell,index.Revision))continue;
-                        best=p;pick=cell;quantity=amount;bestCost=cost;
-                    }
-                    if(sweepOnly || orderBudget==0)break;
-                }
-                if(best!=null && RouteTo(pick,Leg.Collect)) {
+                Pickupable best;int pick;float quantity;
+                if(PickSource(f,sweepOnly,false,start,to,destMaxRank,limit,0f,512,
+                    ref budget,out best,out pick,out quantity) && RouteTo(pick,Leg.Collect)) {
                     lease=OrderLease.Claim(f);
                     if(lease==null){Release();continue;}
                     job=f;source=best;requested=quantity;tripTonnes=tonnes;jobSweepOnly=sweepOnly;
@@ -739,13 +687,11 @@ namespace SingularitySupplier {
             bool reserved=ticket>=0;
             if(flushRequested || source==null || !OrderLease.EligibleSource(source,gatherSweep,hold,reserved) || SourceCell(source)!=goal)return false;
             if(OrderLease.GatherAllowed(job,taskFilter,gatherSweep) && OrderLease.MatchesSource(source,job,gatherSweep,reserved))return true;
-            int srcRank=SourcePriorityRank(source);
             var orders=index.Orders(parentWorld);
             for(int i=0;i<orders.Count;i++) {
                 var other=orders[i];
                 if(other==null || other==job || other.destination==hold)continue;
                 if(!OrderLease.GatherAllowed(other,taskFilter,gatherSweep))continue;
-                if(DestMaxSourceRank(other.destination)<srcRank)continue;
                 if(!OrderLease.MatchesSource(source,other,gatherSweep,reserved))continue;
                 job=other;
                 return true;
@@ -759,7 +705,7 @@ namespace SingularitySupplier {
         void Gather(int parentWorld) {
             int arrivedGoal=goal;
             Unreserve();
-            if(!ValidGather(parentWorld) || hold==null || hold.RemainingCapacity()<=0.0005f) {
+            if(!ValidGather(parentWorld) || hold==null || HoldRoom<=0.0005f) {
                 Abort();
                 TryDispatchNext(parentWorld);
                 return;
@@ -773,7 +719,7 @@ namespace SingularitySupplier {
             float takenPrimary=0f;
             Vector3 fxOrigin=VisualPos;
             if(deficit>0.0005f) {
-                float cap=Math.Min(Math.Min(requested,deficit),hold.RemainingCapacity());
+                float cap=Math.Min(Math.Min(requested,deficit),HoldRoom);
                 float kg=OrderLease.ClampScoop(source,cap);
                 if(kg>0.0005f) {
                     int srcRank=SourcePriorityRank(source);
@@ -808,9 +754,9 @@ namespace SingularitySupplier {
         void Collect(int parentWorld) {
             int arrivedGoal=goal;
             Unreserve();
-            if(hold==null || hold.RemainingCapacity()<=0.0005f || !ValidJob() || !OrderLease.Eligible(source,job,jobSweepOnly) || SourceCell(source)!=arrivedGoal ||
+            if(hold==null || HoldRoom<=0.0005f || !ValidJob() || !OrderLease.Eligible(source,job,jobSweepOnly) || SourceCell(source)!=arrivedGoal ||
                (position-Point(arrivedGoal)).sqrMagnitude>0.55f*0.55f){Abort();return;}
-            float kg=OrderLease.Quantity(source,job,Math.Min(hold.RemainingCapacity(),Math.Min(requested,OrderLease.Room(job.destination))));
+            float kg=OrderLease.Quantity(source,job,Math.Min(HoldRoom,Math.Min(requested,OrderLease.Room(job.destination))));
             int to=Grid.PosToCell(job.destination);
             if(kg<=0 || !RouteTo(to,Leg.Deliver)){Abort();return;}
             int srcRank=SourcePriorityRank(source);
@@ -876,7 +822,7 @@ namespace SingularitySupplier {
                 Grid.PosToCell(empty.gameObject)==goal;
             return OrderLease.StillAllowed(job,taskFilter,jobSweepOnly) && OrderLease.Ready(job,lease) &&
                 (leg!=Leg.Deliver || (AllowedDelivery(cargoClaim,job,jobSweepOnly) && Grid.PosToCell(job.destination)==goal)) &&
-                (leg!=Leg.Collect || (source!=null && OrderLease.EligibleSource(source,jobSweepOnly,hold,ticket>=0) && SourceCell(source)==goal));
+                (leg!=Leg.Collect || (source!=null && OrderLease.FitsRank(source,job) && OrderLease.EligibleSource(source,jobSweepOnly,hold,ticket>=0) && SourceCell(source)==goal));
         }
         void CompleteArrival(int parentWorld) {
             if(leg==Leg.Gather)Gather(parentWorld);

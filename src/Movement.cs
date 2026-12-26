@@ -6,19 +6,22 @@ namespace SingularitySupplier {
         enum FlightResult { Moving, Arrived, Blocked }
 
         // Wall-safe projection keeps inertial cornering arcs from clipping into natural solid tiles.
-        Vector3 ClampOpenStep(Vector3 cur,Vector3 next,Vector3 fallback) {
-            int nc=Grid.PosToCell(next);
-            if(index.Open(nc))return next;
+        bool StepOpen(int cell,Vector3 next) {
+            int dest=Grid.PosToCell(next);
+            return dest==cell?index.Open(cell):field.LineOpen(cell,dest);
+        }
+        Vector3 ClampOpenStep(int cell,Vector3 cur,Vector3 next,Vector3 fallback) {
+            if(StepOpen(cell,next))return next;
             Vector3 sx=new Vector3(next.x,cur.y,cur.z);
-            if(index.Open(Grid.PosToCell(sx)))return sx;
+            if(StepOpen(cell,sx))return sx;
             Vector3 sy=new Vector3(cur.x,next.y,cur.z);
-            if(index.Open(Grid.PosToCell(sy)))return sy;
+            if(StepOpen(cell,sy))return sy;
             Vector3 toWp=fallback-cur;
             float d=Mathf.Sqrt(toWp.x*toWp.x+toWp.y*toWp.y);
             if(d>1e-4f) {
                 float s=Mathf.Min(d,Mathf.Sqrt((next.x-cur.x)*(next.x-cur.x)+(next.y-cur.y)*(next.y-cur.y)));
                 Vector3 pulled=new Vector3(cur.x+toWp.x/d*s,cur.y+toWp.y/d*s,cur.z);
-                if(index.Open(Grid.PosToCell(pulled)))return pulled;
+                if(StepOpen(cell,pulled))return pulled;
             }
             return cur;
         }
@@ -74,14 +77,14 @@ namespace SingularitySupplier {
             ax=Mathf.Clamp(dvx/dt,-accel,accel);
             Vector3 previous=pos;
             float step2=(vx*vx+vy*vy)*dt*dt;
-            if(final && docking && (dist<=radius || step2>=dist*dist)) {
+            if(final && docking && (dist<=radius || step2>=dist*dist) && StepOpen(cell,dest)) {
                 pos=dest;vx*=0.35f;vy*=0.35f;
             } else if(!final || dist>radius) {
-                pos=ClampOpenStep(pos,new Vector3(pos.x+vx*dt,pos.y+vy*dt,home.z),wp);
+                pos=ClampOpenStep(cell,pos,new Vector3(pos.x+vx*dt,pos.y+vy*dt,home.z),wp);
             }
             float moved2=(pos-previous).sqrMagnitude;
             traveled=Mathf.Sqrt(moved2);
-            if(final && (pos-dest).sqrMagnitude<=radius*radius) {
+            if(final && (pos-dest).sqrMagnitude<=radius*radius && (!docking || StepOpen(Grid.PosToCell(pos),dest))) {
                 next=path.Count;
                 return FlightResult.Arrived;
             }

@@ -135,7 +135,11 @@ class Dumpable:Workable {}
 class SolidConduitInbox {}
 class Equippable {public bool isEquipped;}
 class KSelectable {public string GetName(){return "";}}
-class KPrefabID {public Tag PrefabTag=FetchChore.material;public bool HasTag(Tag t){return t==PrefabTag;}}
+class KPrefabID {
+    public Tag PrefabTag=FetchChore.material;
+    public bool marked;
+    public bool HasTag(Tag t){return t==PrefabTag || (marked && t==GameTags.Garbage);}
+}
 class FetchableMonitor {
     public class Instance {public Instance sm,forceUnfetchable;public bool Get(object o){return false;}}
 }
@@ -149,7 +153,9 @@ static class FetchManager {
     }
 }
 interface IUserControlledCapacity {bool ControlEnabled();bool WholeValues{get;}float UserMaxCapacity{get;}}
+class PrimaryElement { public float Units,MassPerUnit; }
 class Storage:Component {
+    public float capacityKg {get{return capacity;}}
     public bool allowItemRemoval,onlyMarked,ignoreSourcePriority,ShouldOnlyTransferFromLowerPriority;
     public int storageNetworkID=-1;
     public PrioritySetting masterPriority=new PrioritySetting();
@@ -410,6 +416,7 @@ class OrderChecks {
     static void Main(){
         ManualOnly();
         SupplyDock.CheckHold();
+        SupplyDock.CheckSources();
         Check(OrderLease.Supported,"OrderLease reflection supported");
         for(int stage=0;stage<10;stage++)Interrupt(stage);
         var t=new OrderChecks(400);

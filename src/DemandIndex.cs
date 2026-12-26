@@ -8,6 +8,7 @@ namespace SingularitySupplier {
             internal FetchChore Order;
             internal bool Sweep;
             internal float Kg;
+            internal int MaxRank;
         }
         readonly Dictionary<Tag,List<Need>> byId=new Dictionary<Tag,List<Need>>();
         readonly List<List<Need>> populated=new List<List<Need>>();
@@ -35,7 +36,7 @@ namespace SingularitySupplier {
                 if(f==null || f.destination==exclude || !OrderLease.AllowsChore(f,enabled,out sweep) || !OrderLease.Ready(f,null))continue;
                 float kg=Math.Min(OrderLease.Room(f.destination),Math.Min(f.AmountWaitingToFetch(),f.originalAmount));
                 if(!(kg>0.0005f))continue;
-                var row=new Need{Order=f,Sweep=sweep,Kg=kg};
+                var row=new Need{Order=f,Sweep=sweep,Kg=kg,MaxRank=SupplyDock.DestMaxSourceRank(f.destination)};
                 // A bin accepting hundreds of IDs is cheaper to test once as a broad order.
                 if(f.criteria!=FetchChore.MatchCriteria.MatchID || f.tags.Count>16) {categories.Add(row);continue;}
                 foreach(Tag tag in f.tags) {
@@ -46,10 +47,10 @@ namespace SingularitySupplier {
                 }
             }
         }
-        static float Sum(List<Need> rows,Pickupable p,bool sweep) {
+        static float Sum(List<Need> rows,Pickupable p,bool sweep,int rank) {
             float kg=0;
             foreach(var row in rows) {
-                if(row.Sweep!=sweep)continue;
+                if(row.Sweep!=sweep || rank>row.MaxRank)continue;
                 var f=row.Order;
                 if(p.storage!=f.destination && FetchManager.IsFetchablePickup(p,f,f.destination))kg+=row.Kg;
             }
@@ -62,9 +63,10 @@ namespace SingularitySupplier {
             var cache=sweep?marked:regular;
             float kg;
             if(cache.TryGetValue(p,out kg))return kg;
-            kg=Sum(categories,p,sweep);
+            int rank=SupplyDock.SourcePriorityRank(p);
+            kg=Sum(categories,p,sweep,rank);
             List<Need> rows;
-            if(byId.TryGetValue(p.KPrefabID.PrefabTag,out rows))kg+=Sum(rows,p,sweep);
+            if(byId.TryGetValue(p.KPrefabID.PrefabTag,out rows))kg+=Sum(rows,p,sweep,rank);
             cache[p]=kg;
             return kg;
         }

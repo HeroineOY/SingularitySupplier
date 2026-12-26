@@ -168,7 +168,7 @@ namespace SingularitySupplier {
                            Grid.PosToCell(empty.gameObject)==goal;
                 return OrderLease.StillAllowed(job,dock.taskFilter,jobSweepOnly) && OrderLease.Ready(job,lease) &&
                        (mode!=Mode.Deliver || (dock.AllowedDelivery(cargoClaim,job,jobSweepOnly) && Grid.PosToCell(job.destination)==goal)) &&
-                       (mode!=Mode.Collect || (source!=null && OrderLease.EligibleSource(source,jobSweepOnly,dock.hold,ticket>=0) && dock.SourceCell(source)==goal));
+                       (mode!=Mode.Collect || (source!=null && OrderLease.FitsRank(source,job) && OrderLease.EligibleSource(source,jobSweepOnly,dock.hold,ticket>=0) && dock.SourceCell(source)==goal));
             }
 
             // Priority:
@@ -235,32 +235,12 @@ namespace SingularitySupplier {
                     if(f==null || f.destination==dock.hold || !OrderLease.AllowsChore(f,dock.taskFilter,out sweepOnly) || !OrderLease.Ready(f,null))continue;
                     int to=Grid.PosToCell(f.destination);
                     if(!dock.field.Reaches(start,to,dock.index.Revision))continue;
-                    float limit=Math.Min(dock.hold.RemainingCapacity(),Math.Min(dock.tonnes*1000f,OrderLease.Room(f.destination)));
+                    float limit=Math.Min(dock.HoldRoom,Math.Min(dock.tonnes*1000f,OrderLease.Room(f.destination)));
                     int destMaxRank=DestMaxSourceRank(f.destination);
                     if(limit<=0f || destMaxRank<0)continue;
-                    Pickupable best=null;
-                    float bestCost=float.MaxValue,quantity=0f;
-                    int pick=-1;
-                    int orderBudget=Math.Min(budget,256);
-                    foreach(Tag tag in f.tags) {
-                        var choices=dock.index.Candidates(tag,f.criteria==FetchChore.MatchCriteria.MatchID,sweepOnly);
-                        if(choices==null)continue;
-                        int offset=choices.Count>orderBudget?dock.sourceCursor:0;
-                        for(int i=0;i<choices.Count && orderBudget>0;i++) {
-                            var p=choices[(offset+i)%choices.Count];orderBudget--;budget--;
-                            if(orderBudget==0)dock.sourceCursor=(offset+i+1)%choices.Count;
-                            if(p==null || !OrderLease.Eligible(p,f,sweepOnly) || SourcePriorityRank(p)>destMaxRank)continue;
-                            int cell=dock.SourceCell(p);
-                            if(!dock.index.Open(cell))continue;
-                            float amount=OrderLease.Quantity(p,f,limit);
-                            if(amount<=0f)continue;
-                            float cost=WorldIndex.CellDist(start,cell)+WorldIndex.CellDist(to,cell);
-                            if(cost>=bestCost || !dock.field.Reaches(start,cell,dock.index.Revision))continue;
-                            best=p;pick=cell;quantity=amount;bestCost=cost;
-                        }
-                        if(sweepOnly || orderBudget==0)break;
-                    }
-                    if(best!=null && RouteTo(pick,Mode.Collect)) {
+                    Pickupable best;int pick;float quantity;
+                    if(dock.PickSource(f,sweepOnly,false,start,to,destMaxRank,limit,0f,256,
+                        ref budget,out best,out pick,out quantity) && RouteTo(pick,Mode.Collect)) {
                         lease=OrderLease.Claim(f);
                         if(lease==null){ReleaseAll();continue;}
                         job=f;source=best;requested=quantity;tripTonnes=dock.tonnes;wirelessDelivery=false;jobSweepOnly=sweepOnly;
@@ -279,7 +259,7 @@ namespace SingularitySupplier {
                 Unreserve();
                 if(!ValidJob() || !OrderLease.Eligible(source,job,jobSweepOnly) || dock.SourceCell(source)!=arrivedGoal ||
                    (position-dock.Point(arrivedGoal)).sqrMagnitude>0.55f*0.55f){Abort();return;}
-                float kg=OrderLease.Quantity(source,job,Math.Min(dock.hold.RemainingCapacity(),Math.Min(requested,OrderLease.Room(job.destination))));
+                float kg=OrderLease.Quantity(source,job,Math.Min(dock.HoldRoom,Math.Min(requested,OrderLease.Room(job.destination))));
                 int to=Grid.PosToCell(job.destination);
                 if(kg<=0f || !RouteTo(to,Mode.Deliver)){Abort();return;}
                 int srcRank=SourcePriorityRank(source);

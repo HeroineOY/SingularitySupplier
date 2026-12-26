@@ -36,6 +36,7 @@ namespace SingularitySupplier {
         }
         internal static void CheckHold() {
             CheckIndex();
+            CheckCapacity();
             var d=new SupplyDock();
             var t=FetchChore.material;
             d.Add(400,8,false);d.SyncHoldLists();d.LoadHoldLists();
@@ -72,6 +73,33 @@ namespace SingularitySupplier {
             c.Release();d.cargoClaim.Release();
             Check(d.TotalReservedInHold()==0 && d.FreeHoldMassForTag(t,true,8)==10,"release without drift");
             Console.WriteLine("OK VoidHold: save/load, priority, filter changes, concurrent reservations, mixed sweep stock");
+        }
+        static void CheckCapacity() {
+            foreach(float mass in new[]{2147483f,2147484f,10000000f,40000000f,40000004f}) {
+                var d=new SupplyDock();d.hold.capacity=40000000;
+                d.Add(mass,5,false);
+                Check(d.HoldMass==mass && d.HoldRoom==Math.Max(0f,d.hold.capacity-mass),"large hold");
+                d.SyncHoldLists();d.LoadHoldLists();
+                Check(d.HoldMass==mass && d.FreeHoldMassForTag(FetchChore.material,false,5)==mass,"large save/load");
+            }
+            var dock=new SupplyDock();dock.hold.capacity=40000000;
+            dock.Add(30000000f,8,false);dock.Add(0.125f,2,true);
+            Check(dock.HoldRoom<=9999999.875d && dock.HoldRoom>=9999999f,"never round space up");
+            dock.Add(9999999f,3,false);
+            Check(dock.HoldRoom==0.875f,"sub-kilogram free space");
+            dock.SyncHoldLists();dock.LoadHoldLists();
+            Check(dock.HoldRoom==0.875f && dock.FreeHoldMassForTag(FetchChore.material,true,2)==0.125f,"mixed rank reload");
+            dock.Add(0.875f,4,false);
+            Check(dock.HoldRoom==0f,"exactly full");
+            dock.hold.Remove(dock.hold.items[1],true);dock.InvalidateItems(null);
+            Check(dock.HoldRoom==0.125f,"external storage change");
+            // Legacy saves may lack both rank metadata and sweepRanks.
+            var old=new SupplyDock();old.Add(25,7,false);
+            old.rankKeys=null;old.rankBuckets=null;old.rankVals=null;old.sweepRanks=null;
+            old.LoadHoldLists();
+            Check(old.FreeHoldMassForTag(FetchChore.material,false,9)==0 &&
+                old.FreeHoldMassForTag(FetchChore.material,false,10)==25,"unknown stock stays restricted");
+            Console.WriteLine("OK capacity: gram overflow boundary, 40,000 t, fractional headroom, invalidation and legacy loads");
         }
         static void CheckIndex() {
             var d=new SupplyDock();

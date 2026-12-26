@@ -35,9 +35,9 @@ namespace SingularitySupplier {
             if(!balances.TryGetValue(tag,out stock))balances[tag]=stock=new HoldStock();
             return stock;
         }
-        float ReservedForTag(Tag tag) {
+        double ReservedForTag(Tag tag) {
             HoldStock stock;
-            return balances.TryGetValue(tag,out stock)?(float)stock.Reserved:0f;
+            return balances.TryGetValue(tag,out stock)?stock.Reserved:0d;
         }
         float TotalReservedInHold() {
             float total=0f;
@@ -51,7 +51,7 @@ namespace SingularitySupplier {
             ledgerDirty=true;
         }
         void ClampTagStock(Tag tag) {
-            float kg=HoldMassForTag(tag);
+            double kg=HoldMassForTag(tag);
             if(kg<=0.0005f)balances.Remove(tag);
             else Stock(tag).Reconcile(kg);
         }
@@ -100,12 +100,29 @@ namespace SingularitySupplier {
         }
         sealed class ItemGroup {
             internal readonly List<Pickupable> Items=new List<Pickupable>();
-            internal float Mass;
+            internal double Mass;
         }
         readonly Dictionary<Tag,ItemGroup> groups=new Dictionary<Tag,ItemGroup>();
         readonly List<ItemGroup> populated=new List<ItemGroup>();
         readonly List<Pickupable> contents=new List<Pickupable>();
         bool itemsDirty=true,ledgerDirty;
+        double physicalKg;
+        // Native MassStored rounds through a signed 32-bit gram count. At 40,000 t
+        // even subtracting two float totals can hide kilograms of available space.
+        internal float HoldMass {get{if(hold==null)return 0f;IndexItems();return (float)physicalKg;}}
+        internal float HoldRoom {
+            get {
+                if(hold==null)return 0f;
+                IndexItems();
+                return LimitKg((double)hold.capacityKg-physicalKg);
+            }
+        }
+        static float LimitKg(double amount) {
+            if(!(amount>0))return 0f;
+            float kg=(float)amount;
+            // Round a positive request down to a representable mass, including at powers of two.
+            return kg>amount?kg-kg*(1f/16777216f):kg;
+        }
         void InvalidateItems(object data) {itemsDirty=true;}
         void IndexItems() {
             if(!itemsDirty)return;
@@ -113,20 +130,27 @@ namespace SingularitySupplier {
                 populated[i].Items.Clear();
                 populated[i].Mass=0f;
             }
-            populated.Clear();contents.Clear();
+            populated.Clear();contents.Clear();physicalKg=0;
             for(int i=0;i<hold.items.Count;i++) {
                 var go=hold.items[i];
                 var p=go!=null?go.GetComponent<Pickupable>():null;
-                if(p==null || p.KPrefabID==null || p.PrimaryElement==null)continue;
+                if(p==null || p.PrimaryElement==null) {
+                    var element=go!=null?go.GetComponent<PrimaryElement>():null;
+                    if(element!=null)physicalKg+=(double)element.Units*element.MassPerUnit;
+                    continue;
+                }
+                float kg=p.FetchTotalAmount;
+                physicalKg+=kg;
+                if(p.KPrefabID==null)continue;
                 Tag tag=p.KPrefabID.PrefabTag;
                 ItemGroup group;
                 if(!groups.TryGetValue(tag,out group))groups[tag]=group=new ItemGroup();
                 if(group.Items.Count==0)populated.Add(group);
-                group.Items.Add(p);group.Mass+=p.FetchTotalAmount;contents.Add(p);
+                group.Items.Add(p);group.Mass+=kg;contents.Add(p);
             }
             itemsDirty=false;
         }
-        float HoldMassForTag(Tag tag) {
+        double HoldMassForTag(Tag tag) {
             IndexItems();
             ItemGroup group;
             return groups.TryGetValue(tag,out group)?group.Mass:0f;
@@ -134,7 +158,7 @@ namespace SingularitySupplier {
         float FreeHoldMassForTag(Tag tag,bool sweepOnly,int maxRank) {
             HoldStock stock;
             if(maxRank<0 || !balances.TryGetValue(tag,out stock))return 0f;
-            return Math.Min(stock.Free(maxRank,sweepOnly),Math.Max(0f,HoldMassForTag(tag)-(float)stock.Reserved));
+            return Math.Min(stock.Free(maxRank,sweepOnly),LimitKg(HoldMassForTag(tag)-stock.Reserved));
         }
         bool ReserveStock(HoldStock.Claim claim,Tag tag,float kg,FetchChore f,bool sweep) {
             HoldStock stock;
