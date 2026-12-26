@@ -16,10 +16,11 @@ namespace HarmonyLib {
 }
 namespace UnityEngine {
     class GameObject {
+        public static int ComponentLookups;
         public Pickupable p;
         public Automatable control;
         public SolidConduitInbox loader;
-        public T GetComponent<T>() where T:class {return p as T ?? control as T ?? loader as T;}
+        public T GetComponent<T>() where T:class {ComponentLookups++;return p as T ?? control as T ?? loader as T;}
     }
     class Component {
         public string name;
@@ -347,8 +348,28 @@ class OrderChecks {
         var fullReserved=new Pickupable(250){ReservedAmount=250};
         Check(!OrderLease.EligibleSource(fullReserved,false,null,false),"Other-reserved pile must reject");
         Check(OrderLease.EligibleSource(fullReserved,false,null,true),"Self-reserved pile must stay valid in flight");
+        // Gather rebinding: MatchesSource must accept self-reserved pile for another valid chore
+        // and still enforce Storage priority / network rules while UnreservedFetchAmount == 0.
+        var binHi=new FetchChore{choreType=Db.Get().StorageFetch};
+        binHi.destination.ShouldOnlyTransferFromLowerPriority=true;
+        binHi.destination.masterPriority.priority_value=7;
+        var binLo=new FetchChore{choreType=Db.Get().StorageFetch};
+        binLo.destination.ShouldOnlyTransferFromLowerPriority=true;
+        binLo.destination.masterPriority.priority_value=5;
+        var srcBin=new Storage{allowItemRemoval=true};
+        srcBin.masterPriority.priority_value=6;
+        srcBin.Store(fullReserved.gameObject,true,false,false,false);
+        Check(!OrderLease.MatchesSource(fullReserved,binHi,false,false),"Unreserved check rejects reserved pile");
+        Check(OrderLease.MatchesSource(fullReserved,binHi,false,true),"Gather rebind allows self-reserved pile to higher-priority bin");
+        Check(!OrderLease.MatchesSource(fullReserved,binLo,false,true),"Gather rebind rejects lower-priority bin");
         fullReserved.FetchTotalAmount=0f;
         Check(!OrderLease.EligibleSource(fullReserved,false,null,true),"Depleted self-reserved pile must fail");
+
+        // 9. Manual(Storage) probe cache: 1000 checks on a normal storage must only call GetComponent on first probe.
+        var plainStorage=new Storage();
+        GameObject.ComponentLookups=0;
+        for(int i=0;i<1000;i++)Check(OrderLease.Manual(plainStorage),"Plain storage manual allowed");
+        Check(GameObject.ComponentLookups<=2,"Manual(Storage) must cache fallback probes (actual="+GameObject.ComponentLookups+")");
     }
     static void ManualOnly() {
         var unknown=new FetchChore{choreType=new ChoreType{Id="BuildFetch"}};

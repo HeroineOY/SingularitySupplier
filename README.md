@@ -1,6 +1,11 @@
-# 奇点供应 · Singularity Supplier 1.6.0
+# 奇点供应 · Singularity Supplier 1.6.1
 
 [最新正式发布包（GitHub Releases）](https://github.com/HeroineOY/SingularitySupplier/releases/latest) · [稳定性审查与实机清单](STABILITY.md) · [开源协议 (MIT)](LICENSE)
+
+### v1.6.1 审查热修
+
+- **集货在途无缝换绑**（[SupplyDock.cs](src/SupplyDock.cs) / [Orders.cs](src/Orders.cs)）：`Leg.Gather` 原种子订单被自家中子星或小人抢先认领/完成时，`ValidGather` 自动在活跃订单中换绑另一条满足来源优先级与权限的需求单（新增 `OrderLease.MatchesSource` 兼容己方预留 `UnreservedFetchAmount == 0`），仅在全图确无有效需求时才中止，杜绝母舰集货半路误取消；同时在直供与中子星世界回退取货前预检 `SourcePriorityRank <= destMaxRank`，消除联仓网络源入仓后 `ReserveStock` 失败隐患。
+- **消除热路径 `GetComponent` 开销**（[Orders.cs](src/Orders.cs)）：`OrderLease.Manual(Storage)` 对无 `storage.automatable` 的普通容器改用 `ConditionalWeakTable` 弱引用缓存，保留缺组件装载器安全拒单语义的同时，将每轮派单数千次原生 `GetComponent` 降至每建筑生命周期一次。
 
 ### v1.6.0 性能优化
 

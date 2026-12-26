@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 
@@ -118,12 +119,29 @@ namespace SingularitySupplier {
             return f!=null && !f.isNull && !f.isComplete && f.provider is GlobalChoreProvider && f.choreType!=null &&
                    f.gameObject!=null && f.driver==null && f.overrideTarget==null;
         }
-        // Duplicant mode only. A loader with a missing automation component must fail closed.
+        sealed class ManualProbe {
+            internal Automatable Control;
+            internal bool IsLoader;
+        }
+        static readonly ConditionalWeakTable<Storage,ManualProbe> manualProbes=new ConditionalWeakTable<Storage,ManualProbe>();
+        // Duplicant mode only. Cache fallback GetComponent lookups per Storage instance so the
+        // 99.5% of normal storages without Automatable pay zero GetComponent calls in hot loops,
+        // while a loader with a missing automation component still fails closed.
         internal static bool Manual(Storage storage) {
             if(storage==null)return false;
             var control=storage.automatable;
-            if(control==null)control=storage.GetComponent<Automatable>();
-            return control!=null ? control.AllowedByAutomation(false) : storage.GetComponent<SolidConduitInbox>()==null;
+            if(control!=null)return control.AllowedByAutomation(false);
+            ManualProbe probe;
+            if(!manualProbes.TryGetValue(storage,out probe)) {
+                control=storage.GetComponent<Automatable>();
+                probe=new ManualProbe {
+                    Control=control,
+                    IsLoader=control==null && storage.GetComponent<SolidConduitInbox>()!=null
+                };
+                manualProbes.Add(storage,probe);
+            }
+            if(probe.Control!=null)return probe.Control.AllowedByAutomation(false);
+            return !probe.IsLoader;
         }
         internal static bool Manual(FetchChore f) {
             return f!=null && SupportedFetch(f.choreType) && (f.automatable==null || f.automatable.AllowedByAutomation(false)) && Manual(f.destination);
@@ -134,6 +152,33 @@ namespace SingularitySupplier {
         }
         internal static bool GatherAllowed(FetchChore f,Func<string,bool> enabled,bool sweepOnly) {
             return StillAllowed(f,enabled,sweepOnly) && Ready(f,null) && Room(f.destination)>0.0005f;
+        }
+        // Validates that a pickupable satisfies a FetchChore both before reservation (via native
+        // FetchManager.IsFetchablePickup) and mid-flight while our own reservation sets
+        // UnreservedFetchAmount == 0 (allowing Gather to rebind seamlessly without self-aborting).
+        internal static bool MatchesSource(Pickupable p,FetchChore f,bool sweepOnly,bool alreadyReserved) {
+            if(f==null || f.destination==null)return false;
+            if(!alreadyReserved)return Eligible(p,f,sweepOnly);
+            if(!EligibleSource(p,sweepOnly,f.destination,true) || !Matches(p,f))return false;
+            var id=p.KPrefabID;
+            if(f.requiredTag.IsValid && !id.HasTag(f.requiredTag))return false;
+            if(f.forbiddenTags!=null) {
+                for(int i=0;i<f.forbiddenTags.Length;i++)if(id.HasTag(f.forbiddenTags[i]))return false;
+            }
+            float unit=p.PrimaryElement.MassPerUnit;
+            if(unit!=1f && f.originalAmount<unit*0.999f && f.originalAmount<p.FetchTotalAmount)return false;
+            var src=p.storage;
+            if(src!=null) {
+                var dst=f.destination;
+                if(!src.ignoreSourcePriority && dst.ShouldOnlyTransferFromLowerPriority) {
+                    var dp=dst.masterPriority;
+                    var sp=src.masterPriority;
+                    if(dp.priority_class<sp.priority_class ||
+                       (dp.priority_class==sp.priority_class && dp.priority_value<=sp.priority_value))return false;
+                }
+                if(dst.storageNetworkID!=-1 && dst.storageNetworkID==src.storageNetworkID)return false;
+            }
+            return true;
         }
         public static bool Ready(Chore f,OrderLease owner) {
             if(!Live(f) || !f.IsValid())return false;

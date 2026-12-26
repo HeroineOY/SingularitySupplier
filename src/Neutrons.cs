@@ -236,7 +236,8 @@ namespace SingularitySupplier {
                     int to=Grid.PosToCell(f.destination);
                     if(!dock.field.Reaches(start,to,dock.index.Revision))continue;
                     float limit=Math.Min(dock.hold.RemainingCapacity(),Math.Min(dock.tonnes*1000f,OrderLease.Room(f.destination)));
-                    if(limit<=0f)continue;
+                    int destMaxRank=DestMaxSourceRank(f.destination);
+                    if(limit<=0f || destMaxRank<0)continue;
                     Pickupable best=null;
                     float bestCost=float.MaxValue,quantity=0f;
                     int pick=-1;
@@ -248,7 +249,7 @@ namespace SingularitySupplier {
                         for(int i=0;i<choices.Count && orderBudget>0;i++) {
                             var p=choices[(offset+i)%choices.Count];orderBudget--;budget--;
                             if(orderBudget==0)dock.sourceCursor=(offset+i+1)%choices.Count;
-                            if(p==null || !OrderLease.Eligible(p,f,sweepOnly))continue;
+                            if(p==null || !OrderLease.Eligible(p,f,sweepOnly) || SourcePriorityRank(p)>destMaxRank)continue;
                             int cell=dock.SourceCell(p);
                             if(!dock.index.Open(cell))continue;
                             float amount=OrderLease.Quantity(p,f,limit);

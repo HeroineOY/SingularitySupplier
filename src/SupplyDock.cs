@@ -696,7 +696,8 @@ namespace SingularitySupplier {
                 int to=Grid.PosToCell(f.destination);
                 if(!field.Reaches(start,to,index.Revision))continue;
                 float limit=Math.Min(hold.RemainingCapacity(),Math.Min(tonnes*1000,OrderLease.Room(f.destination)));
-                if(limit<=0)continue;
+                int destMaxRank=DestMaxSourceRank(f.destination);
+                if(limit<=0 || destMaxRank<0)continue;
                 Pickupable best=null;
                 float bestCost=float.MaxValue,quantity=0;
                 int pick=-1;
@@ -708,7 +709,7 @@ namespace SingularitySupplier {
                     for(int i=0;i<choices.Count && orderBudget>0;i++) {
                         var p=choices[(offset+i)%choices.Count];orderBudget--;budget--;
                         if(orderBudget==0)sourceCursor=(offset+i+1)%choices.Count;
-                        if(p==null || !OrderLease.Eligible(p,f,sweepOnly))continue;
+                        if(p==null || !OrderLease.Eligible(p,f,sweepOnly) || SourcePriorityRank(p)>destMaxRank)continue;
                         int cell=SourceCell(p);
                         if(!index.Open(cell))continue;
                         float amount=OrderLease.Quantity(p,f,limit);
@@ -732,9 +733,24 @@ namespace SingularitySupplier {
             }
             return false;
         }
-        bool ValidGather() {
-            return !flushRequested && OrderLease.GatherAllowed(job,taskFilter,gatherSweep) &&
-                OrderLease.EligibleSource(source,gatherSweep,hold,ticket>=0) && SourceCell(source)==goal;
+        // Keep bulk Gather flights alive when a Neutron Star or Duplicant claims the initial
+        // seed order by rebinding to any remaining active enabled order that still needs source.
+        bool ValidGather(int parentWorld) {
+            bool reserved=ticket>=0;
+            if(flushRequested || source==null || !OrderLease.EligibleSource(source,gatherSweep,hold,reserved) || SourceCell(source)!=goal)return false;
+            if(OrderLease.GatherAllowed(job,taskFilter,gatherSweep) && OrderLease.MatchesSource(source,job,gatherSweep,reserved))return true;
+            int srcRank=SourcePriorityRank(source);
+            var orders=index.Orders(parentWorld);
+            for(int i=0;i<orders.Count;i++) {
+                var other=orders[i];
+                if(other==null || other==job || other.destination==hold)continue;
+                if(!OrderLease.GatherAllowed(other,taskFilter,gatherSweep))continue;
+                if(DestMaxSourceRank(other.destination)<srcRank)continue;
+                if(!OrderLease.MatchesSource(source,other,gatherSweep,reserved))continue;
+                job=other;
+                return true;
+            }
+            return false;
         }
         bool TryDispatchNext(int parentWorld) {
             if(!working || waiting || flushRequested || tonnes<=0f || joules<Balance.Total(0,0,tonnes))return false;
@@ -743,7 +759,11 @@ namespace SingularitySupplier {
         void Gather(int parentWorld) {
             int arrivedGoal=goal;
             Unreserve();
-            if(!ValidGather() || !OrderLease.Eligible(source,job,gatherSweep) || hold==null || hold.RemainingCapacity()<=0.0005f){Abort();return;}
+            if(!ValidGather(parentWorld) || hold==null || hold.RemainingCapacity()<=0.0005f) {
+                Abort();
+                TryDispatchNext(parentWorld);
+                return;
+            }
             var orders=index.Orders(parentWorld);
             Tag sTag=source.KPrefabID.PrefabTag;
             demand.Begin(orders,hold,taskFilter);
@@ -898,7 +918,7 @@ namespace SingularitySupplier {
                 }
 
                 if(leg==Leg.Gather) {
-                    if(!working || flushRequested || !ValidGather()) {
+                    if(!working || flushRequested || !ValidGather(parentWorld)) {
                         Abort();
                         TryDispatchNext(parentWorld);
                     }
