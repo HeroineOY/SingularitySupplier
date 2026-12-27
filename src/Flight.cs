@@ -13,7 +13,7 @@ namespace SingularitySupplier {
         static readonly string[] Names={"lens","horizon","disk"};
         static Sprite[][] sprites;
         static Texture2D[] textures;
-        static Sprite[] neutronSprites;
+        static Sprite[] neutronSprites,coreSprites;
         static Texture2D neutronTex;
         static Material material;
         static int users,nextSlot;
@@ -59,10 +59,31 @@ namespace SingularitySupplier {
                     neutronTex.wrapMode=TextureWrapMode.Clamp;neutronTex.filterMode=FilterMode.Bilinear;
                     int nw=neutronTex.width/4,nh=neutronTex.height/4;
                     float nPpu=nw/Balance.NeutronSizeCells;
-                    neutronSprites=new Sprite[NeutronFrames];
+                    neutronSprites=new Sprite[NeutronFrames];coreSprites=new Sprite[NeutronFrames];
+                    // Reuse the same atlas's round inner disk, leaving jets and ink outlines intact.
+                    const int count=28;
+                    var circle=new Vector2[count];
+                    var fan=new ushort[(count-2)*3];
+                    for(int i=0;i<count;i++) {
+                        float t=-2f*Mathf.PI*i/count;
+                        circle[i]=new Vector2(nw*(0.5f+0.141f*Mathf.Cos(t)),nh*(0.5f+0.141f*Mathf.Sin(t)));
+                        if(i>=2){fan[3*(i-2)+1]=(ushort)(i-1);fan[3*(i-2)+2]=(ushort)i;}
+                    }
                     for(int f=0;f<NeutronFrames;f++) {
                         var rect=new Rect(nw*(f%4),nh*(3-f/4),nw,nh);
                         neutronSprites[f]=Sprite.Create(neutronTex,rect,new Vector2(0.5f,0.5f),nPpu,0,SpriteMeshType.FullRect);
+                        if(f==0 || coreSprites[f-1]!=null) {
+                            try {
+                                coreSprites[f]=Sprite.Create(neutronTex,rect,new Vector2(0.5f,0.5f),nPpu,0,SpriteMeshType.FullRect);
+                                coreSprites[f].OverrideGeometry(circle,fan);
+                            } catch(Exception ex) {
+                                for(int i=0;i<=f;i++) {
+                                    if(coreSprites[i]!=null)UnityEngine.Object.Destroy(coreSprites[i]);
+                                    coreSprites[i]=null;
+                                }
+                                Debug.LogWarning("[SingularitySupplier] Rotating core unavailable: "+ex.Message);
+                            }
+                        }
                     }
                 }
             }
@@ -97,7 +118,7 @@ namespace SingularitySupplier {
             } catch { Release();throw; }
         }
         Vector3 OffsetPos(Vector3 pos,float bobY){return new Vector3(pos.x,pos.y+bobY,pos.z-0.001f*(slot%64));}
-        internal void Render(Vector3 pos,float vx,float vy,float ax,float dt,bool paused) {
+        internal void Render(Vector3 pos,float vx,float vy,float ax,float dt,bool paused,Jump jump=null) {
             if(root==null)return;
             bool visible=ClusterManager.Instance!=null && ClusterManager.Instance.activeWorldId==world;
             if(root.activeSelf!=visible)root.SetActive(visible);
@@ -137,7 +158,18 @@ namespace SingularitySupplier {
             float liveSpeed=Mathf.Sqrt(smoothVx*smoothVx+smoothVy*smoothVy);
             float liveHover=1f-Mathf.Clamp01(liveSpeed/1.8f);
             float bobY=Mathf.Sin(hoverClock*2.6f)*0.052f*liveHover;
+            bool warping=jump!=null && jump.active;
+            if(jump!=null)jump.snap=false;
+            float size=1f;
+            if(warping) {
+                float p=jump.Progress;
+                pos=p<0.5f?jump.from:jump.to;
+                bobY*=1f-Mathf.Sin(p*Mathf.PI);
+                size=Mathf.Max(0.001f,Jump.HoleScale(p));
+                TransferFx.Watch(jump);
+            }
             root.transform.position=OffsetPos(pos,bobY);
+            root.transform.localScale=new Vector3(size,size,1f);
 
             // Dynamic disk perspective squash/stretch under thrust; horizon stays circular & upright.
             float absVx=Mathf.Clamp01(Mathf.Abs(smoothVx)/Balance.Speed);
@@ -159,7 +191,7 @@ namespace SingularitySupplier {
             parts[1].transform.localScale=new Vector3(hPulse,hPulse,1f);
 
             bool inOverlay=OverlayScreen.Instance!=null && OverlayScreen.Instance.GetMode()!=OverlayModes.None.ID;
-            if(lensWarp!=null)lensWarp.SetVisible(!inOverlay);
+            if(lensWarp!=null)lensWarp.SetVisible(!inOverlay && !warping);
             float targetAlpha=inOverlay?0.28f:1f;
             if(Mathf.Abs(targetAlpha-lastAlpha)>0.001f) {
                 lastAlpha=targetAlpha;
@@ -183,28 +215,39 @@ namespace SingularitySupplier {
             if(sprites!=null)foreach(var sheet in sprites)if(sheet!=null)foreach(var s in sheet) UnityEngine.Object.Destroy(s);
             if(textures!=null)foreach(var t in textures) UnityEngine.Object.Destroy(t);
             if(neutronSprites!=null)foreach(var s in neutronSprites) if(s!=null)UnityEngine.Object.Destroy(s);
+            if(coreSprites!=null)foreach(var s in coreSprites) if(s!=null)UnityEngine.Object.Destroy(s);
+            coreSprites=null;
             if(neutronTex!=null)UnityEngine.Object.Destroy(neutronTex);
             UnityEngine.Object.Destroy(material);
             sprites=null;textures=null;neutronSprites=null;neutronTex=null;material=null;
         }
         internal sealed class NeutronView {
             readonly GameObject go;
-            readonly SpriteRenderer renderer;
+            readonly SpriteRenderer renderer,core;
             readonly int world,slotOffset;
-            float clock,angle,lastAlpha=1f;
+            float clock,lastAlpha=1f;
+            Balance.Spin spin;
             int lastFrame=-1;
+            internal Transform FxAnchor { get {return go!=null?go.transform:null;} }
             internal Vector3 CurrentPos { get { return go!=null?go.transform.position:Vector3.zero; } }
             internal NeutronView(int worldId,Vector3 pos,int index) {
                 world=worldId;slotOffset=index;
                 clock=(index*0.33f)%1f;
+                spin.Init(index);
                 go=new GameObject("SS_Neutron_"+index);
                 go.layer=ResolveFxLayer();
                 go.transform.position=pos;
                 renderer=go.AddComponent<SpriteRenderer>();
                 if(material!=null)renderer.sharedMaterial=material;
                 if(neutronSprites!=null && neutronSprites.Length>0)renderer.sprite=neutronSprites[0];
+                var child=new GameObject("SS_Spin");
+                child.layer=go.layer;
+                child.transform.SetParent(go.transform,false);
+                child.transform.localPosition=new Vector3(0,0,-0.0002f);
+                core=child.AddComponent<SpriteRenderer>();
+                core.sharedMaterial=material;
             }
-            internal void Render(Vector3 pos,float vx,float vy,float orbitAngle,float depthSign,bool orbiting,float dt,bool paused,int hostOrderBase) {
+            internal void Render(Vector3 pos,float vx,float vy,float depthSign,bool orbiting,float dt,bool paused,int hostOrderBase,Jump jump) {
                 if(go==null || neutronSprites==null)return;
                 bool visible=ClusterManager.Instance!=null && ClusterManager.Instance.activeWorldId==world;
                 if(go.activeSelf!=visible)go.SetActive(visible);
@@ -214,33 +257,46 @@ namespace SingularitySupplier {
                     float step=Mathf.Min(dt,0.05f);
                     float fps=Mathf.Lerp(10f,22f,speedFrac);
                     clock=(clock+step*fps/NeutronFrames)%1f;
-                    float targetAngle=orbiting
-                        ? -22f+14f*Mathf.Cos(orbitAngle)
-                        : Mathf.Clamp(-28f*(vx/Balance.NeutronSpeed),-30f,30f);
-                    angle+= (targetAngle-angle)*(1f-Mathf.Exp(-12f*step));
+                    Vector3 aim=jump.to-jump.from;
+                    float north=jump.active?Mathf.Atan2(-aim.x,aim.y)*Mathf.Rad2Deg:0f;
+                    spin.Advance(step,speedFrac,slotOffset,jump.active,jump.Progress,north);
                 }
                 if(!visible)return;
                 // 2.5D orbital parallax: pass behind the black hole on back half of ellipse, in front on near half.
                 bool front=!orbiting || depthSign>=0f;
-                int order=front?hostOrderBase+3+(slotOffset%2):hostOrderBase-1;
-                if(renderer.sortingOrder!=order)renderer.sortingOrder=order;
+                int order=front?hostOrderBase+3:hostOrderBase-2;
+                if(renderer.sortingOrder!=order || core.sortingOrder!=order+1) {
+                    renderer.sortingOrder=order;core.sortingOrder=order+1;
+                }
                 float zOff=front?-0.004f-0.0005f*slotOffset:0.004f+0.0005f*slotOffset;
+                jump.snap=false;
+                float heading=spin.pole,streak=0f;
+                if(jump.active) {
+                    float p=jump.Progress;
+                    pos=Vector3.Lerp(jump.from,jump.to,Jump.StarTravel(p));
+                    streak=Jump.Streak(p);
+                    jump.heading=heading;
+                    TransferFx.Watch(jump);
+                }
                 go.transform.position=new Vector3(pos.x,pos.y,pos.z+zOff);
-                go.transform.localRotation=Quaternion.Euler(0f,0f,angle);
+                go.transform.localRotation=Quaternion.Euler(0f,0f,heading);
+                core.transform.localRotation=Quaternion.Euler(0f,0f,spin.surface-heading);
                 // Subtle depth perspective scale on orbit + jet stretch when racing on tasks.
                 float pScale=orbiting?(0.92f+0.12f*Mathf.Clamp01((depthSign+1f)*0.5f)):(1f+0.06f*speedFrac);
-                go.transform.localScale=new Vector3(pScale,pScale*(1f+0.08f*speedFrac),1f);
+                go.transform.localScale=new Vector3(pScale*(1f-0.83f*streak),pScale*(1f+0.08f*speedFrac+1.8f*streak),1f);
 
                 bool inOverlay=OverlayScreen.Instance!=null && OverlayScreen.Instance.GetMode()!=OverlayModes.None.ID;
                 float targetAlpha=inOverlay?0.28f:1f;
                 if(Mathf.Abs(targetAlpha-lastAlpha)>0.001f) {
                     lastAlpha=targetAlpha;
                     renderer.color=new Color(1f,1f,1f,targetAlpha);
+                    core.enabled=!inOverlay;
                 }
                 int f=((int)(clock*NeutronFrames))%NeutronFrames;
                 if(f!=lastFrame) {
                     lastFrame=f;
                     renderer.sprite=neutronSprites[f];
+                    core.sprite=coreSprites[f];
                 }
             }
             internal void Release() {

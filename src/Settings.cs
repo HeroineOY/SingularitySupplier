@@ -102,8 +102,8 @@ namespace SingularitySupplier {
     public sealed class SupplyScreen : SideScreenContent,IRender200ms {
         static SupplyScreen visible;
         SupplyDock dock;
-        TextMeshProUGUI readout,countLabel,followLabel,mainSupplyLabel,flushLabel;
-        Image followBg,mainSupplyBg,flushBg;
+        TextMeshProUGUI readout,countLabel,followLabel,mainSupplyLabel,flushLabel,jumpLabel;
+        Image followBg,mainSupplyBg,flushBg,jumpBg;
         TMP_FontAsset uiFont;
         string lastReadout;
         bool lastFollowing,lastMainDeliver,lastFlushPending,lastHasHold;
@@ -141,6 +141,8 @@ namespace SingularitySupplier {
             if(followBg!=null)followBg.color=following?FollowOn:FollowIdle;
         }
         void UpdateModeVisual(bool mainOn,bool flushPending,bool hasHold) {
+            if(jumpLabel!=null)jumpLabel.text=Texts.Get(dock.TeleportEnabled?"JUMP_ON":"JUMP_OFF");
+            if(jumpBg!=null)jumpBg.color=dock.TeleportEnabled?FollowIdle:Off;
             lastMainDeliver=mainOn;lastFlushPending=flushPending;lastHasHold=hasHold;
             if(mainSupplyLabel!=null)mainSupplyLabel.text=Texts.Get(mainOn?"MAIN_SUPPLY_ON":"MAIN_SUPPLY_OFF");
             if(mainSupplyBg!=null)mainSupplyBg.color=mainOn?Active:Off;
@@ -293,10 +295,21 @@ namespace SingularitySupplier {
                 if(dock!=null)dock.RequestFlushHold();
             });
 
-            // 3. Scrollable, RectMask2D-clipped 2-column checklist viewport (132 px)
+            var jumpGo=MakeObj(transform,"TaskTeleport");
+            var jumpLe=jumpGo.AddComponent<LayoutElement>();
+            jumpLe.minHeight=20;jumpLe.preferredHeight=20;jumpLe.flexibleWidth=1;
+            jumpBg=jumpGo.AddComponent<Image>();
+            var jumpBtn=jumpGo.AddComponent<Button>();jumpBtn.targetGraphic=jumpBg;
+            jumpBtn.colors=mCols;
+            jumpLabel=AddLabel(jumpGo.transform,"",3,3,10.5f,TextAlignmentOptions.Center);
+            jumpBtn.onClick.AddListener(delegate{
+                if(dock!=null)dock.SetTeleport(!dock.TeleportEnabled);
+            });
+
+            // Keep the same total side screen height and scroll all task filters.
             var viewport=MakeObj(transform,"ListViewport");
             var vpLe=viewport.AddComponent<LayoutElement>();
-            vpLe.minHeight=132;vpLe.preferredHeight=132;vpLe.flexibleWidth=1;vpLe.flexibleHeight=0;
+            vpLe.minHeight=109;vpLe.preferredHeight=109;vpLe.flexibleWidth=1;vpLe.flexibleHeight=0;
             viewport.AddComponent<Image>().color=new Color32(24,26,36,180);
             viewport.AddComponent<RectMask2D>();
             var scroll=viewport.AddComponent<ScrollRect>();

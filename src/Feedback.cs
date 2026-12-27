@@ -46,7 +46,7 @@ namespace SingularitySupplier {
             return PopFXManager.Instance!=null && ClusterManager.Instance!=null &&
                    ClusterManager.Instance.activeWorldId==worldId;
         }
-        static Tuple<Sprite,Color> SafeItemSprite(GameObject itemGo,Tag itemTag) {
+        internal static Tuple<Sprite,Color> SafeItemSprite(GameObject itemGo,Tag itemTag) {
             try {
                 if(itemGo!=null) {
                     var ui=Def.GetUISprite((object)itemGo,"ui",false);

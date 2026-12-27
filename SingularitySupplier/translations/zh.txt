@@ -45,3 +45,7 @@ MAIN_SUPPLY_OFF=主黑洞配送：关
 FLUSH_BTN=吐出仓料
 FLUSH_WAIT=待吐出...
 STORE_MAT=存储材料
+JUMP_OFF=传送模式：关  ·  全程飞行
+JUMP_ON=传送模式：开  ·  飞行 2 秒后可跃迁
+HOLE_JUMP=奇点收缩 · 白洞展开
+STAR_JUMP=磁极锁定 · 流光跃迁

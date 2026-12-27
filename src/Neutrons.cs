@@ -74,12 +74,14 @@ namespace SingularitySupplier {
             bool wirelessDelivery,jobSweepOnly,visInit;
             string cargoName,targetName,taskLabel;
             Flight.NeutronView view;
+            internal readonly Jump jump=new Jump();
 
             internal NeutronUnit(SupplyDock dock,int slot) {
                 this.dock=dock;this.slot=slot;
             }
             internal bool IsBusy { get { return mode==Mode.Collect || mode==Mode.Deliver || mode==Mode.Empty; } }
-            Vector3 VisualPos { get { return view!=null?view.CurrentPos:(visInit?visPos:position); } }
+            Transform StarAnchor {get{return view!=null?view.FxAnchor:null;}}
+            Vector3 VisualPos { get { return view!=null && !jump.snap?view.CurrentPos:(visInit?visPos:position); } }
             int Cell { get { return Grid.PosToCell(position); } }
 
             internal void WakeNow() {
@@ -87,6 +89,7 @@ namespace SingularitySupplier {
             }
 
             internal string Describe() {
+                if(jump.active)return string.Format(Texts.Get("NEUTRON_UNIT"),slot+1)+" · "+Texts.Get("STAR_JUMP");
                 if(mode==Mode.Collect || mode==Mode.Deliver) {
                     string act=Texts.Get(mode==Mode.Collect?"GET":(wirelessDelivery?"WIRE_GIVE":"GIVE"));
                     string mass=Feedback.FormatMass(mode==Mode.Deliver?cargoMass:requested);
@@ -140,6 +143,7 @@ namespace SingularitySupplier {
                 }
             }
             void ReleaseAll() {
+                jump.Reset();
                 Unreserve();
                 if(lease!=null)lease.Taken=false;
                 lease=null;job=null;empty=null;source=null;requested=0;stall=0;
@@ -154,6 +158,7 @@ namespace SingularitySupplier {
                 int start=StartCell;
                 if(!dock.index.Open(start))start=dock.homeCell;
                 if(!dock.field.BuildSmooth(start,cell,dock.index.Revision,route))return false;
+                jump.Reset();
                 goal=cell;waypoint=0;routeRevision=dock.index.Revision;mode=next;return true;
             }
 
@@ -162,7 +167,7 @@ namespace SingularitySupplier {
                 delay=0.05f;
             }
 
-            bool ValidJob() {
+            internal bool ValidJob() {
                 if(mode==Mode.Empty)
                     return OrderLease.CanEmpty(empty,lease) && dock.Enabled(empty.choreType.Id) &&
                            Grid.PosToCell(empty.gameObject)==goal;
@@ -199,6 +204,7 @@ namespace SingularitySupplier {
                         dock.searchCursor=(idx+1)%orders.Count;
                         if(!dock.ReserveStock(cargoClaim,mTag,mKg,f,sweepOnly)){ReleaseAll();continue;}
                         job=f;tripTonnes=dock.tonnes;wirelessDelivery=true;jobSweepOnly=sweepOnly;
+                        TransferFx.Signal(dock.index.id,dock.VisualPos,VisualPos,StarAnchor);
                         cargoItem=mGo;cargoTag=mTag;cargoMass=mKg;cargoName=mName;
                         targetName=OrderLease.ObjectName(f.destination);
                         taskLabel=OrderLease.ChoreTitle(f);
@@ -276,11 +282,11 @@ namespace SingularitySupplier {
                 }
                 float actual=chunk.FetchTotalAmount;
                 cargoItem=chunk.gameObject;cargoTag=itemTag;cargoMass=actual;cargoName=itemName;
-                TransferFx.SpawnNeutronGather(dock.index.id,srcPos,fxOrigin);
                 Feedback.PopCollect(dock.index.id,dock.transform,srcPos,chunk.gameObject,itemTag,itemName,actual);
                 var stored=dock.hold.Store(chunk.gameObject,true,false,false,false);
                 if(stored!=null)cargoItem=stored;
                 dock.RecordHoldIn(itemTag,srcRank,actual,wasSweep);
+                TransferFx.SpawnNeutronGather(dock.index.id,srcPos,fxOrigin,StarAnchor);
                 dock.holdIdleTime=0f;
                 source=null;
                 dock.Debit(Balance.Gather(actual)*Balance.Rate(tripTonnes));
@@ -288,7 +294,7 @@ namespace SingularitySupplier {
                 // Grab additional nearby needed piles into shared hold with Blue-White pulsar beams!
                 float remBudget=Math.Max(0f,tripTonnes*1000f-actual);
                 if(remBudget>0.0005f) {
-                    dock.GatherNearbyBatch(parentWorld,fxOrigin,arrivedGoal>=0?arrivedGoal:Cell,Balance.NeutronGatherRange,Balance.NeutronMaxGatherBatch,remBudget,tripTonnes,false);
+                    dock.GatherNearbyBatch(parentWorld,fxOrigin,arrivedGoal>=0?arrivedGoal:Cell,Balance.NeutronGatherRange,Balance.NeutronMaxGatherBatch,remBudget,tripTonnes,false,StarAnchor);
                     dock.WakeOrbitingSatellites();
                 }
             }
@@ -308,13 +314,13 @@ namespace SingularitySupplier {
                 if(!dock.SendFromHold(job,lease,cargoClaim,cargoItem,cargoTag,cargoMass,jobSweepOnly,out itemRef,out delivered)){Abort();return;}
                 // Wireless delivery charges travel + deliver only (Black Hole already paid bulk Gather).
                 dock.Debit(Balance.Deliver()*Balance.Rate(rateT));
-                TransferFx.SpawnNeutronDeliver(dock.index.id,fxOrigin,destPos);
+                TransferFx.SpawnNeutronDeliver(dock.index.id,fxOrigin,destPos,StarAnchor);
                 Feedback.PopDeliver(dock.index.id,destTf,itemRef,iTag,iName,delivered,dName);
                 dock.RecordCompletion(tLabel,iName,delivered,dName);
                 dock.holdIdleTime=0f;
                 ReleaseAll();
                 // Simultaneous Blue-White pulsar multi-beam fan-out to up to 8 nearby buildings!
-                dock.DeliverNearbyBatch(parentWorld,fxOrigin,arrivedGoal>=0?arrivedGoal:Cell,Balance.NeutronRange,Balance.NeutronMaxDeliverBatch,rateT,false);
+                dock.DeliverNearbyBatch(parentWorld,fxOrigin,arrivedGoal>=0?arrivedGoal:Cell,Balance.NeutronRange,Balance.NeutronMaxDeliverBatch,rateT,false,StarAnchor);
                 // Seamless fly-by chaining straight into the next wireless delivery!
                 if(!dock.waiting && dock.working && dock.joules>=Balance.Total(0,0,dock.tonnes) && TryDispatch(parentWorld)) return;
                 delay=0.05f;
@@ -395,8 +401,17 @@ namespace SingularitySupplier {
                     }
                     bool canMove=goal>=0 && !dock.tripped && dock.working && !dock.waiting;
                     if(!canMove) {
+                        jump.Reset();
                         float damp=Mathf.Exp(-7f*dt);
                         velX*=damp;velY*=damp;
+                        return;
+                    }
+                    var state=dock.StepJump(jump,this,dt,goal,route,waypoint,tripTonnes,
+                        ref position,ref visPos,ref visVel);
+                    if(state==JumpResult.Invalid){Abort();return;}
+                    if(state!=JumpResult.Fly) {
+                        velX=velY=0f;
+                        if(state==JumpResult.Landed)CompleteArrival(dock.gameObject.GetMyParentWorldId());
                         return;
                     }
                     float traveled,ax;
@@ -433,7 +448,7 @@ namespace SingularitySupplier {
                     }
                 }
                 int orderBase=dock.view!=null?dock.view.OrderBase:1;
-                view.Render(visPos,velX,velY,orbitTheta,depthSign,tightlyOrbiting,dt,paused,orderBase);
+                view.Render(visPos,velX,velY,depthSign,tightlyOrbiting,dt,paused,orderBase,jump);
             }
         }
     }

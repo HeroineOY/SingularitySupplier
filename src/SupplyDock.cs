@@ -30,6 +30,7 @@ namespace SingularitySupplier {
         [Serialize] List<string> rankKeys=new List<string>();
         [Serialize] List<int> rankBuckets=new List<int>();
         [Serialize] List<float> rankVals=new List<float>();
+        [Serialize] bool teleportEnabled;
 
         enum Leg { Idle, Gather, Collect, Deliver, Empty, Return, Flush }
         Leg leg;
@@ -63,6 +64,7 @@ namespace SingularitySupplier {
         static int followRequest;
         internal bool Available {get{return !closing && index!=null && !tripped;}}
         internal bool MainDeliverEnabled {get{return mainDeliver;}}
+        internal bool TeleportEnabled {get{return teleportEnabled;}}
         internal bool MainDeliversDirectly {get{return mainDeliver || appliedNeutrons<=0;}}
         internal bool FlushPending {get{return flushRequested;}}
 
@@ -74,7 +76,7 @@ namespace SingularitySupplier {
         }
 
         int Cell {get{return Grid.PosToCell(position);}}
-        internal Vector3 VisualPos {get{return view!=null?view.CurrentPos:(visInit?visPos:position);}}
+        internal Vector3 VisualPos {get{return view!=null && !jump.snap?view.CurrentPos:(visInit?visPos:position);}}
         // Analytic critically-damped 2D spring (exact, zero-overshoot, frame-rate independent).
         internal static void SmoothDamp2D(ref Vector3 current,ref Vector3 velocity,Vector3 target,float smoothTime,float dt) {
             if(dt<=0f)return;
@@ -107,6 +109,13 @@ namespace SingularitySupplier {
             if(closing)return;
             mainDeliver=!mainDeliver;
             delay=0;
+            SupplyScreen.RefreshCopy(this);
+        }
+        internal void SetTeleport(bool on) {
+            if(closing || teleportEnabled==on)return;
+            teleportEnabled=on;
+            jump.Reset();
+            if(satellites!=null)foreach(var unit in satellites)if(unit!=null)unit.jump.Reset();
             SupplyScreen.RefreshCopy(this);
         }
         internal void RequestFlushHold() {
@@ -179,6 +188,7 @@ namespace SingularitySupplier {
                 lastCompletedText=string.Format("{0} {1}",kind,item);
         }
         string DescribeMain() {
+            if(jump.active)return Texts.Get("HOLE_JUMP");
             if(leg==Leg.Gather)
                 return string.Format("{0} {1} {2}",Texts.Get("GATHER"),cargoName??"",Feedback.FormatMass(requested));
             if(leg==Leg.Collect || leg==Leg.Deliver) {
@@ -248,6 +258,7 @@ namespace SingularitySupplier {
             if(src==null || src==this || closing || src.closing || src.excluded==null)return;
             excluded=new List<string>(src.excluded);
             tonnes=src.tonnes;watts=src.watts;neutrons=src.neutrons;mainDeliver=src.mainDeliver;delay=0;
+            SetTeleport(src.teleportEnabled);
             if(consumer!=null)consumer.BaseWattageRating=watts;
             syncPending=true;
             SupplyScreen.RefreshCopy(this);
@@ -266,7 +277,7 @@ namespace SingularitySupplier {
             return false;
         }
         // Shared multi-item gravitational/pulsar batch capture (one stop absorbs multiple nearby piles into hold).
-        internal void GatherNearbyBatch(int parentWorld,Vector3 originPos,int originCell,float radius,int maxExtra,float remainingCapKg,float rateTonnes,bool isBlackHole) {
+        internal void GatherNearbyBatch(int parentWorld,Vector3 originPos,int originCell,float radius,int maxExtra,float remainingCapKg,float rateTonnes,bool isBlackHole,Transform star=null) {
             if(flushRequested || hold==null || maxExtra<=0 || remainingCapKg<=0.0005f || HoldRoom<=0.0005f || joules<=0 || unpaid>0)return;
             var orders=index.Orders(parentWorld);
             if(orders.Count==0)return;
@@ -318,8 +329,8 @@ namespace SingularitySupplier {
                     captured++;
                     holdIdleTime=0f;
                     Debit(Balance.Gather(actual)*Balance.Rate(rateTonnes));
-                    if(isBlackHole) TransferFx.SpawnBlackHoleGather(index.id,itemPos,originPos);
-                    else TransferFx.SpawnNeutronGather(index.id,itemPos,originPos);
+                    if(isBlackHole) TransferFx.SpawnBlackHoleGather(index.id,itemPos,originPos,view,actual,pTag);
+                    else TransferFx.SpawnNeutronGather(index.id,itemPos,originPos,star);
                     Feedback.PopCollect(index.id,transform,itemPos,chunk.gameObject,pTag,itemName,actual);
                     if(captured>=maxExtra || budgetKg<=0.0005f || HoldRoom<=0.0005f || joules<=0 || unpaid>0)return;
                 }
@@ -327,7 +338,7 @@ namespace SingularitySupplier {
         }
 
         // Shared multi-target simultaneous supply burst (Prism-style fan-out with distinct Black Hole / Neutron FX).
-        internal void DeliverNearbyBatch(int parentWorld,Vector3 originPos,int originCell,float radius,int maxExtra,float rateTonnes,bool isBlackHole) {
+        internal void DeliverNearbyBatch(int parentWorld,Vector3 originPos,int originCell,float radius,int maxExtra,float rateTonnes,bool isBlackHole,Transform star=null) {
             if(flushRequested || hold==null || hold.items.Count==0 || maxExtra<=0 || joules<=0 || unpaid>0)return;
             index.NearbyOrders(originCell,radius,nearbyOrders);
             var orders=nearbyOrders;
@@ -355,7 +366,7 @@ namespace SingularitySupplier {
                     if(!SendFromHold(f,gate2,batchClaim,mGo,mTag,mKg,sweepOnly,out itemRef,out delivered))continue;
                     Debit(Balance.Deliver()*Balance.Rate(rateTonnes));
                     if(isBlackHole) TransferFx.SpawnBlackHoleDeliver(index.id,originPos,destPos);
-                    else TransferFx.SpawnNeutronDeliver(index.id,originPos,destPos);
+                    else TransferFx.SpawnNeutronDeliver(index.id,originPos,destPos,star);
                     Feedback.PopDeliver(index.id,destTf,itemRef,mTag,mName,delivered,dName);
                     RecordCompletion(tLabel,mName,delivered,dName);
                     holdIdleTime=0f;
@@ -530,6 +541,7 @@ namespace SingularitySupplier {
             }
         }
         void Release() {
+            jump.Reset();
             Unreserve();
             if(lease!=null)lease.Taken=false;
             lease=null;job=null;empty=null;source=null;requested=0;stall=0;
@@ -543,6 +555,7 @@ namespace SingularitySupplier {
             int start=Cell;
             if(!index.Open(start))start=homeCell;
             if(!field.BuildSmooth(start,cell,index.Revision,route)){blocked=true;return false;}
+            jump.Reset();
             blocked=false;goal=cell;waypoint=0;routeRevision=index.Revision;leg=next;loiter=0f;return true;
         }
         void Abort() {
@@ -729,10 +742,10 @@ namespace SingularitySupplier {
                     var chunk=source.Take(kg);
                     if(chunk!=null && chunk.PrimaryElement!=null && chunk.FetchTotalAmount>0.0005f) {
                         takenPrimary=chunk.FetchTotalAmount;
-                        TransferFx.SpawnBlackHoleGather(index.id,srcPos,fxOrigin);
                         Feedback.PopCollect(index.id,transform,srcPos,chunk.gameObject,sTag,itemName,takenPrimary);
                         hold.Store(chunk.gameObject,true,false,false,false);
                         RecordHoldIn(sTag,srcRank,takenPrimary,wasSweep);
+                        TransferFx.SpawnBlackHoleGather(index.id,srcPos,fxOrigin,view,takenPrimary,sTag);
                         Debit(Balance.Gather(takenPrimary)*Balance.Rate(tripTonnes));
                         holdIdleTime=0f;
                     } else if(chunk!=null && chunk.gameObject!=null && (chunk.storage==null || chunk.storage==hold) && !hold.items.Contains(chunk.gameObject)) {
@@ -773,11 +786,11 @@ namespace SingularitySupplier {
             }
             float actual=chunk.FetchTotalAmount;
             cargoItem=chunk.gameObject;cargoTag=itemTag;cargoMass=actual;cargoName=itemName;
-            TransferFx.SpawnBlackHoleGather(index.id,srcPos,fxOrigin);
             Feedback.PopCollect(index.id,transform,srcPos,chunk.gameObject,itemTag,itemName,actual);
             var stored=hold.Store(chunk.gameObject,true,false,false,false);
             if(stored!=null)cargoItem=stored;
             RecordHoldIn(itemTag,srcRank,actual,wasSweep);
+            TransferFx.SpawnBlackHoleGather(index.id,srcPos,fxOrigin,view,actual,itemTag);
             holdIdleTime=0f;
             source=null;
             Debit(Balance.Gather(actual)*Balance.Rate(tripTonnes));
@@ -942,6 +955,7 @@ namespace SingularitySupplier {
             bool freeZeroReturn=(leg==Leg.Flush || leg==Leg.Return) && tonnes==0f;
             bool canMove=working && goal>=0 && !tripped && !(waiting && !freeZeroReturn);
             if(!canMove) {
+                jump.Reset();
                 float prevVx=velX;
                 float damp=Mathf.Exp(-6.5f*dt);
                 velX*=damp; velY*=damp;
@@ -950,15 +964,25 @@ namespace SingularitySupplier {
                 steerAx=Mathf.Clamp((velX-prevVx)/dt,-Balance.Accel,Balance.Accel);
             } else {
                 bool docking=leg==Leg.Return || leg==Leg.Flush;
-                float traveled;
-                var result=AdvanceFlight(dt,false,docking,goal,route,ref waypoint,ref routeRevision,
-                    ref position,ref velX,ref velY,out steerAx,out traveled);
-                if(result==FlightResult.Blocked) {
-                    blocked=true;Abort();
-                } else {
-                    if(traveled>0f && !freeZeroReturn)Debit(Balance.Travel(traveled)*Balance.Rate(docking?tonnes:tripTonnes));
+                var state=docking?JumpResult.Fly:StepJump(jump,null,dt,goal,route,waypoint,tripTonnes,
+                    ref position,ref visPos,ref visVel);
+                if(state==JumpResult.Invalid)Abort();
+                else if(state==JumpResult.Winding)velX=velY=steerAx=0f;
+                else if(state==JumpResult.Landed) {
+                    velX=velY=steerAx=0f;
                     launched=true;savedX=position.x;savedY=position.y;
-                    if(result==FlightResult.Arrived)CompleteArrival(gameObject.GetMyParentWorldId());
+                    CompleteArrival(gameObject.GetMyParentWorldId());
+                } else {
+                    float traveled;
+                    var result=AdvanceFlight(dt,false,docking,goal,route,ref waypoint,ref routeRevision,
+                        ref position,ref velX,ref velY,out steerAx,out traveled);
+                    if(result==FlightResult.Blocked) {
+                        blocked=true;Abort();
+                    } else {
+                        if(traveled>0f && !freeZeroReturn)Debit(Balance.Travel(traveled)*Balance.Rate(docking?tonnes:tripTonnes));
+                        launched=true;savedX=position.x;savedY=position.y;
+                        if(result==FlightResult.Arrived)CompleteArrival(gameObject.GetMyParentWorldId());
+                    }
                 }
             }
             if(satellites!=null && !tripped && appliedNeutrons>0) {
@@ -983,7 +1007,7 @@ namespace SingularitySupplier {
                 // Real-time critically-damped visual follower eliminates 1x/2x/3x sim-to-frame step aliasing.
                 SmoothDamp2D(ref visPos,ref visVel,position,0.042f,uDt);
             }
-            view.Render(visPos,velX,velY,steerAx,dt,paused);
+            view.Render(visPos,velX,velY,steerAx,dt,paused,jump);
             if(satellites!=null) {
                 for(int i=0;i<appliedNeutrons;i++)satellites[i].RenderEveryTick(dt,uDt,paused,appliedNeutrons);
             }

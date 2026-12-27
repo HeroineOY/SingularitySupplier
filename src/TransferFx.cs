@@ -3,19 +3,20 @@ using System.Collections.Generic;
 using UnityEngine;
 
 namespace SingularitySupplier {
-    // Batched procedural VFX renderer on PlaceWithDepth (1 single draw call, ~16 KB procedural atlas).
-    // Two distinct visual identities:
-    //   1) Black Hole (Golden-Amber / Deep-Violet): curved gravitational siphon arcs + inward/outward
-    //      accretion motes + contracting/expanding event-horizon rings.
-    //   2) Neutron Star (Electric Cyan / Pure-White): crisp high-velocity pulsar magnetic beams +
-    //      bright plasma bolts + sharp 4-point starburst impact flares.
-    internal sealed class TransferFx : MonoBehaviour {
-        enum Kind : byte { BlackHoleGather, BlackHoleDeliver, NeutronGather, NeutronDeliver }
+    // One procedural mesh plus pooled renderers for the original, intact item icons.
+    internal sealed partial class TransferFx : MonoBehaviour {
+        enum Kind : byte { BlackHoleGather, BlackHoleDeliver, NeutronGather, NeutronDeliver, Signal }
         struct Effect {
             public Kind kind;
             public int worldId;
             public Vector2 from,to,ctrl;
-            public float age,duration,curveSign;
+            public float age,duration,weight;
+            public Flight carrier;
+            public Transform star;
+            public Vector2 pole,axis;
+            public Sprite icon;
+            public Color tint;
+            public int lane;
         }
 
         const int MaxEffects=96;
@@ -24,7 +25,11 @@ namespace SingularitySupplier {
         static Material fxMat;
         static int users;
 
-        readonly List<Effect> active=new List<Effect>(64);
+        readonly List<Effect> active=new List<Effect>(MaxEffects);
+        readonly List<Jump> jumps=new List<Jump>(16);
+        internal static void Watch(Jump jump) {
+            if(instance!=null && !instance.jumps.Contains(jump))instance.jumps.Add(jump);
+        }
         readonly List<Vector3> verts=new List<Vector3>(1024);
         readonly List<Vector2> uvs=new List<Vector2>(1024);
         readonly List<Color32> cols=new List<Color32>(1024);
@@ -129,20 +134,23 @@ namespace SingularitySupplier {
             atlas.Apply(false,true);
         }
 
-        internal static void SpawnBlackHoleGather(int worldId,Vector3 itemPos,Vector3 holePos) {
-            Spawn(Kind.BlackHoleGather,worldId,itemPos,holePos,0.48f,1f);
+        internal static void SpawnBlackHoleGather(int worldId,Vector3 itemPos,Vector3 holePos,Flight view,float kg,Tag tag) {
+            Spawn(Kind.BlackHoleGather,worldId,itemPos,holePos,0.62f,1f,view,kg,tag);
+        }
+        internal static void Signal(int worldId,Vector3 from,Vector3 to,Transform star) {
+            Spawn(Kind.Signal,worldId,from,to,0.25f,1f,star:star);
         }
         internal static void SpawnBlackHoleDeliver(int worldId,Vector3 holePos,Vector3 targetPos) {
             Spawn(Kind.BlackHoleDeliver,worldId,holePos,targetPos,0.46f,-1f);
         }
-        internal static void SpawnNeutronGather(int worldId,Vector3 itemPos,Vector3 starPos) {
-            Spawn(Kind.NeutronGather,worldId,itemPos,starPos,0.36f,1f);
+        internal static void SpawnNeutronGather(int worldId,Vector3 itemPos,Vector3 starPos,Transform star) {
+            Spawn(Kind.NeutronGather,worldId,itemPos,starPos,0.36f,1f,star:star);
         }
-        internal static void SpawnNeutronDeliver(int worldId,Vector3 starPos,Vector3 targetPos) {
-            Spawn(Kind.NeutronDeliver,worldId,starPos,targetPos,0.38f,-1f);
+        internal static void SpawnNeutronDeliver(int worldId,Vector3 starPos,Vector3 targetPos,Transform star) {
+            Spawn(Kind.NeutronDeliver,worldId,starPos,targetPos,0.38f,-1f,star:star);
         }
 
-        static void Spawn(Kind kind,int worldId,Vector3 from,Vector3 to,float duration,float dirSign) {
+        static void Spawn(Kind kind,int worldId,Vector3 from,Vector3 to,float duration,float dirSign,Flight carrier=null,float kg=0f,Tag tag=default(Tag),Transform star=null) {
             if(instance==null)return;
             if(ClusterManager.Instance==null || ClusterManager.Instance.activeWorldId!=worldId)return;
             if(OverlayScreen.Instance!=null && OverlayScreen.Instance.GetMode()!=OverlayModes.None.ID)return;
@@ -158,12 +166,61 @@ namespace SingularitySupplier {
             bool isHole=kind==Kind.BlackHoleGather || kind==Kind.BlackHoleDeliver;
             float bend=isHole?Mathf.Min(len*0.26f,1.15f):Mathf.Min(len*0.10f,0.38f);
             Vector2 ctrl=(a+b)*0.5f+perp*(bend*sign);
-            list.Add(new Effect { kind=kind,worldId=worldId,from=a,to=b,ctrl=ctrl,age=0f,duration=duration,curveSign=sign });
+            var e=new Effect {kind=kind,worldId=worldId,from=a,to=b,ctrl=ctrl,duration=duration,carrier=carrier,star=star};
+            if(star!=null) {
+                for(int i=list.Count-1;i>=0 && list[i].age<=0.001f;i--)
+                    if(list[i].kind==kind && list[i].star==star)e.lane++;
+            }
+            if(kind==Kind.BlackHoleGather) {
+                // An intake batch shares one rim pulse. Stagger neighboring items slightly.
+                for(int i=list.Count-1;i>=0 && list[i].age<=0.001f;i--)
+                    if(list[i].kind==kind && list[i].carrier==carrier)e.lane++;
+                e.weight=Mathf.Clamp01(Mathf.Log10(1f+kg)*0.32f);
+                var ui=Feedback.SafeItemSprite(null,tag);
+                e.icon=ui!=null?ui.first:(PopFXManager.Instance!=null?PopFXManager.Instance.sprite_Resource:null);
+                e.tint=ui!=null?ui.second:Color.white;
+            }
+            list.Add(e);
+        }
+
+        // Reuse SpriteRenderers for the actual resource icons, never create or move a world item.
+        readonly List<SpriteRenderer> icons=new List<SpriteRenderer>();
+        int iconCount,visibleIcons;
+        void TrimIcons(int keep) {
+            while(visibleIcons>keep) {
+                var sr=icons[--visibleIcons];
+                sr.enabled=false;sr.sprite=null;
+            }
+            visibleIcons=keep;
+        }
+        void DrawItem(Effect e,Vector2 at,float z,float width,float alpha) {
+            if(e.icon==null || width<=0.002f || alpha<=0f || iconCount>=MaxEffects)return;
+            var bounds=e.icon.bounds;
+            float size=Mathf.Max(bounds.size.x,bounds.size.y);
+            if(size<0.00001f)return;
+            if(iconCount==icons.Count) {
+                var go=new GameObject("SS_IntakeIcon");
+                go.layer=gameObject.layer;
+                go.transform.SetParent(transform,false);
+                var sprite=go.AddComponent<SpriteRenderer>();
+                sprite.sortingOrder=1451;
+                icons.Add(sprite);
+            }
+            var sr=icons[iconCount++];
+            float scale=width/size;
+            sr.sprite=e.icon;
+            Color ink=e.tint;
+            ink.a=alpha;sr.color=ink;
+            sr.transform.localScale=new Vector3(scale,scale,1f);
+            sr.transform.position=new Vector3(at.x-bounds.center.x*scale,at.y-bounds.center.y*scale,z-0.005f);
+            sr.enabled=true;
         }
 
         void LateUpdate() {
             if(mesh==null || meshRenderer==null)return;
-            if(active.Count==0) {
+            for(int i=jumps.Count-1;i>=0;i--)if(!jumps[i].active)jumps.RemoveAt(i);
+            if(active.Count==0 && jumps.Count==0) {
+                TrimIcons(0);
                 if(meshRenderer.enabled)meshRenderer.enabled=false;
                 return;
             }
@@ -171,24 +228,32 @@ namespace SingularitySupplier {
             int activeWorld=ClusterManager.Instance!=null?ClusterManager.Instance.activeWorldId:-1;
             bool paused=SpeedControlScreen.Instance!=null && SpeedControlScreen.Instance.IsPaused;
             float dt=paused?0f:Mathf.Min(Time.unscaledDeltaTime,0.05f);
-            if(paused && !inOverlay && meshRenderer.enabled && lastCount==active.Count && lastWorld==activeWorld)return;
+            if(paused && jumps.Count==0 && !inOverlay && meshRenderer.enabled && lastCount==active.Count && lastWorld==activeWorld)return;
 
             for(int i=active.Count-1;i>=0;i--) {
                 var e=active[i];
                 e.age+=dt;
-                if(e.age>=e.duration || e.worldId!=activeWorld) active.RemoveAt(i);
+                bool missing=(e.carrier!=null && e.carrier.FollowTransform==null) ||
+                    (e.kind!=Kind.BlackHoleGather && e.kind!=Kind.BlackHoleDeliver && e.star==null);
+                if(inOverlay || missing || e.age>=e.duration || e.worldId!=activeWorld)active.RemoveAt(i);
                 else active[i]=e;
             }
-            if(inOverlay || active.Count==0) {
+            if(inOverlay || (active.Count==0 && jumps.Count==0)) {
+                TrimIcons(0);
                 if(meshRenderer.enabled)meshRenderer.enabled=false;
                 return;
             }
 
-            lastCount=active.Count;lastWorld=activeWorld;
+            lastCount=jumps.Count==0?active.Count:-1;lastWorld=activeWorld;
+            iconCount=0;
             verts.Clear();uvs.Clear();cols.Clear();tris.Clear();
             float z=Grid.GetLayerZ(Grid.SceneLayer.FXFront)-0.08f;
-            for(int i=0;i<active.Count;i++) Emit(active[i],z);
+            // Keep the mesh below Unity's 16-bit index ceiling. Give current jumps priority.
+            for(int i=0;i<jumps.Count && verts.Count<63000;i++)
+                if(jumps[i].world==activeWorld)EmitJump(jumps[i],z);
+            for(int i=active.Count-1;i>=0 && verts.Count<63000;i--)Emit(active[i],z);
 
+            TrimIcons(iconCount);
             if(verts.Count==0) {
                 if(meshRenderer.enabled)meshRenderer.enabled=false;
                 return;
@@ -214,7 +279,10 @@ namespace SingularitySupplier {
             env=env*env*(3f-2f*env);
 
             bool isHole=e.kind==Kind.BlackHoleGather || e.kind==Kind.BlackHoleDeliver;
-            bool isGather=e.kind==Kind.BlackHoleGather || e.kind==Kind.NeutronGather;
+            if(e.kind==Kind.BlackHoleGather) {Intake(e,z,p);return;}
+            if(e.star!=null) {e.axis=e.star.up;e.pole=e.star.position;}
+            if(e.kind==Kind.Signal) {Dispatch(e,z,p);return;}
+            bool isGather=e.kind==Kind.NeutronGather;
             bool hasArc=(e.to-e.from).sqrMagnitude>0.04f;
 
             if(isHole) {
@@ -239,15 +307,11 @@ namespace SingularitySupplier {
                     }
                 }
 
-                // Endpoint gravitational ring: imploding on gather (at item), expanding on deliver (at building)
-                Vector2 ringPos=isGather?e.from:e.to;
-                float ringRad=isGather?Mathf.Lerp(0.54f,0.10f,p):Mathf.Lerp(0.14f,0.58f,p);
-                EmitQuad(ringPos,z-0.002f,ringRad*2f,UvRing,WithAlpha(new Color32(255,168,48,255),env*0.92f));
-                EmitQuad(ringPos,z-0.003f,ringRad*1.45f,UvRing,WithAlpha(new Color32(162,76,220,255),env*0.65f));
-                if(!isGather) {
-                    float starSize=(0.30f+0.26f*Mathf.Sin(p*Mathf.PI));
-                    EmitQuad(ringPos,z-0.004f,starSize,UvStar,WithAlpha(new Color32(255,244,198,255),env));
-                }
+                float radius=Mathf.Lerp(0.14f,0.58f,p);
+                EmitQuad(e.to,z,radius*2f,UvRing,WithAlpha(Gold,env*0.92f));
+                EmitQuad(e.to,z,radius*1.45f,UvRing,WithAlpha(Violet,env*0.65f));
+                EmitQuad(e.to,z,0.30f+0.26f*Mathf.Sin(p*Mathf.PI),UvStar,WithAlpha(Cream,env));
+                Arc(e.to,z,0.46f*p+0.08f,0.8f,p*3f,4.1f,0.042f,WithAlpha(Cream,env));
             } else {
                 // NEUTRON STAR SIGNATURE: Crisp cobalt-cyan pulsar magnetic beam + pure-white bolt + diamond flare
                 Color32 outerCol=WithAlpha(new Color32(36,138,255,255),env*0.78f);
@@ -269,6 +333,8 @@ namespace SingularitySupplier {
                     }
                 }
 
+                // Short dipole arcs remain readable even for co-located pickup and delivery.
+                if(e.lane==0)Dipole(e.pole,e.axis,z,0.17f+0.14f*Mathf.Sin(p*Mathf.PI),env);
                 // Target sharp pulsar starburst + crisp cyan magnetic ring
                 Vector2 impactPos=isGather?e.from:e.to;
                 float flareSize=0.38f+0.30f*Mathf.Sin(p*Mathf.PI);

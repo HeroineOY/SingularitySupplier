@@ -8,7 +8,7 @@ try {
     if ($LASTEXITCODE) { throw 'Order test compilation failed' }
     & .\tools\work\OrderChecks.exe
     if ($LASTEXITCODE) { throw 'Order regression failed' }
-    & $csc /nologo /codepage:65001 /optimize+ /out:tools\work\MovementChecks.exe tools\MovementChecks.cs src\Movement.cs src\RouteField.cs src\Balance.cs
+    & $csc /nologo /codepage:65001 /optimize+ /out:tools\work\MovementChecks.exe tools\MovementChecks.cs tools\JumpChecks.cs src\Jump.cs src\Movement.cs src\RouteField.cs src\Balance.cs
     if ($LASTEXITCODE) { throw 'Movement test compilation failed' }
     & .\tools\work\MovementChecks.exe
     if ($LASTEXITCODE) { throw 'Movement regression failed' }

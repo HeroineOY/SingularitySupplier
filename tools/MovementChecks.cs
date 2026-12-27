@@ -85,6 +85,7 @@ namespace SingularitySupplier {
             Console.WriteLine("OK "+(neutron?"neutron":"main")+": "+reached+" reachable routes, no corner cuts");
         }
         static void Main() {
+            CheckJumps();
             new SupplyDock().RandomRoutes(false);
             new SupplyDock().RandomRoutes(true);
             for(int change=0;change<3;change++) {

@@ -11,6 +11,32 @@ namespace SingularitySupplier {
         public const int NeutronMaxDeliverBatch=8,NeutronMaxGatherBatch=4;
         public const float OrbitRadiusX=0.78f,OrbitRadiusY=0.34f,OrbitOmega=1.45f,NeutronSizeCells=0.40f;
         public const float HorizonScale=0.966f;
+        // Project the rotating magnetic axis separately from the faster surface markings.
+        // The visible pole slews once, then stays locked. The surface never stops spinning.
+        internal struct Spin {
+            internal float pole,surface;
+            float start,step;
+            bool locked;
+            internal void Init(int slot) {
+                pole=slot*120f;surface=slot*73f;
+            }
+            internal void Advance(float dt,float speed,int slot,bool jumping,float progress,float north) {
+                surface=(surface-dt*(312f+slot*11f+66f*speed))%360f;
+                if(jumping) {
+                    if(!locked) {
+                        locked=true;start=pole;
+                        step=((north-start)%360f+540f)%360f-180f;
+                    }
+                    float u=Math.Min(1f,progress/0.29f);
+                    pole=start+step*u*u*(3f-2f*u);
+                    // Resume from the locked bearing; never rewind to a hidden phase.
+                    if(progress>0.82f)pole-=11f*(progress-0.82f)*(progress-0.82f)/0.0324f;
+                } else {
+                    locked=false;
+                    pole=(pole-dt*(150f+slot*9f+54f*speed))%360f;
+                }
+            }
+        }
         // Prism 1.1, normal mode. One source stack per trip, one destination.
         public static double Gather(double kg) {return Math.Max(300,Math.Min(14000,180+0.2*kg));}
         public static double Deliver() {return 220+160;}
