@@ -6,7 +6,8 @@ namespace SingularitySupplier {
     // One transient clock per leg. Never save a reservation, an animation or an arrival callback.
     internal sealed class Jump {
         internal const float Delay=2f, HoleTime=0.84f, StarTime=0.60f;
-        internal float flying,age,heading;
+        internal float flying,age;
+        internal float heading=0f; // Rendered disk bank or magnetic pole, in degrees.
         internal bool active,star,snap;
         internal int world;
         internal Vector3 from,to;
@@ -17,7 +18,10 @@ namespace SingularitySupplier {
             return x*x*(3f-2f*x);
         }
         internal static float HoleScale(float p) {
-            return 1f-Ease(0f,0.48f,p)+Ease(0.73f,0.98f,p);
+            // Brief swell before accelerating inward. The reveal at the exit is unchanged.
+            float t=p/0.48f;
+            float swell=0.067f*Ease(0f,0.12f,p)*(1f-Ease(0.12f,0.29f,p));
+            return 1f+swell-Ease(0f,1f,t*t)+Ease(0.73f,0.98f,p);
         }
         internal static float StarTravel(float p){return Ease(0.32f,0.78f,p);}
         internal static float Alignment(float p){return Ease(0f,0.29f,p)*(1f-Ease(0.83f,1f,p));}

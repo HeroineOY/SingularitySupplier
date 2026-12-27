@@ -137,8 +137,9 @@ namespace SingularitySupplier {
         internal static void SpawnBlackHoleGather(int worldId,Vector3 itemPos,Vector3 holePos,Flight view,float kg,Tag tag) {
             Spawn(Kind.BlackHoleGather,worldId,itemPos,holePos,0.62f,1f,view,kg,tag);
         }
-        internal static void Signal(int worldId,Vector3 from,Vector3 to,Transform star) {
-            Spawn(Kind.Signal,worldId,from,to,0.25f,1f,star:star);
+        internal static void Signal(int worldId,Transform star) {
+            // A wireless reservation belongs to the receiving pulsar. No link to the carrier.
+            if(star!=null)Spawn(Kind.Signal,worldId,Vector3.zero,Vector3.zero,0.25f,1f,star:star);
         }
         internal static void SpawnBlackHoleDeliver(int worldId,Vector3 holePos,Vector3 targetPos) {
             Spawn(Kind.BlackHoleDeliver,worldId,holePos,targetPos,0.46f,-1f);
@@ -249,7 +250,7 @@ namespace SingularitySupplier {
             verts.Clear();uvs.Clear();cols.Clear();tris.Clear();
             float z=Grid.GetLayerZ(Grid.SceneLayer.FXFront)-0.08f;
             // Keep the mesh below Unity's 16-bit index ceiling. Give current jumps priority.
-            for(int i=0;i<jumps.Count && verts.Count<63000;i++)
+            for(int i=0;i<jumps.Count && verts.Count<62000;i++)
                 if(jumps[i].world==activeWorld)EmitJump(jumps[i],z);
             for(int i=active.Count-1;i>=0 && verts.Count<63000;i--)Emit(active[i],z);
 
@@ -281,7 +282,10 @@ namespace SingularitySupplier {
             bool isHole=e.kind==Kind.BlackHoleGather || e.kind==Kind.BlackHoleDeliver;
             if(e.kind==Kind.BlackHoleGather) {Intake(e,z,p);return;}
             if(e.star!=null) {e.axis=e.star.up;e.pole=e.star.position;}
-            if(e.kind==Kind.Signal) {Dispatch(e,z,p);return;}
+            if(e.kind==Kind.Signal) {
+                if(e.lane==0)PolarFlash(e.pole,e.axis,z,Mathf.Sin(Mathf.PI*p));
+                return;
+            }
             bool isGather=e.kind==Kind.NeutronGather;
             bool hasArc=(e.to-e.from).sqrMagnitude>0.04f;
 
@@ -313,34 +317,23 @@ namespace SingularitySupplier {
                 EmitQuad(e.to,z,0.30f+0.26f*Mathf.Sin(p*Mathf.PI),UvStar,WithAlpha(Cream,env));
                 Arc(e.to,z,0.46f*p+0.08f,0.8f,p*3f,4.1f,0.042f,WithAlpha(Cream,env));
             } else {
-                // NEUTRON STAR SIGNATURE: Crisp cobalt-cyan pulsar magnetic beam + pure-white bolt + diamond flare
-                Color32 outerCol=WithAlpha(new Color32(36,138,255,255),env*0.78f);
-                Color32 midCol=WithAlpha(new Color32(105,235,255,255),env*0.95f);
-                Color32 coreCol=WithAlpha(new Color32(242,252,255,255),env);
-
-                if(hasArc) {
-                    EmitCurvedBeam(e.from,e.ctrl,e.to,z,6,0.16f*(0.8f+0.3f*env),outerCol);
-                    EmitCurvedBeam(e.from,e.ctrl,e.to,z-0.001f,6,0.085f,midCol);
-                    EmitCurvedBeam(e.from,e.ctrl,e.to,z-0.002f,6,0.036f,coreCol);
-
-                    for(int m=0;m<2;m++) {
-                        float mt=p*1.55f+m*0.32f;
-                        if(mt>1f)continue;
-                        Vector2 pos=EvalQuad(e.from,e.ctrl,e.to,mt);
-                        float mAlpha=env*Mathf.Sin(mt*Mathf.PI);
-                        EmitQuad(pos,z-0.003f,0.18f,UvOrb,WithAlpha(new Color32(82,225,255,255),mAlpha*0.90f));
-                        EmitQuad(pos,z-0.004f,0.09f,UvStar,WithAlpha(new Color32(255,255,255,255),mAlpha));
-                    }
+                if(e.lane==0)PolarFlash(e.pole,e.axis,z,env*0.76f);
+                // A short travelling pulse, even when the recipient is several tiles away.
+                if(hasArc && p<0.81f) {
+                    float t=Jump.Ease(0.04f,0.81f,p);
+                    Vector2 head=EvalQuad(e.from,e.ctrl,e.to,t);
+                    Vector2 tail=EvalQuad(e.from,e.ctrl,e.to,Mathf.Max(0f,t-0.19f));
+                    Ray(tail,head,z,0.069f,WithAlpha(Blue,env));
+                    Ray(tail,head,z,0.034f,WithAlpha(Ice,env));
+                    EmitQuad(head,z,0.25f,UvOrb,WithAlpha(Ice,env));
+                    EmitQuad(head,z,0.18f,UvStar,WithAlpha(White,env));
                 }
-
-                // Short dipole arcs remain readable even for co-located pickup and delivery.
-                if(e.lane==0)Dipole(e.pole,e.axis,z,0.17f+0.14f*Mathf.Sin(p*Mathf.PI),env);
-                // Target sharp pulsar starburst + crisp cyan magnetic ring
-                Vector2 impactPos=isGather?e.from:e.to;
-                float flareSize=0.38f+0.30f*Mathf.Sin(p*Mathf.PI);
-                float ringRad=isGather?Mathf.Lerp(0.42f,0.08f,p):Mathf.Lerp(0.10f,0.44f,p);
-                EmitQuad(impactPos,z-0.002f,ringRad*2f,UvRing,WithAlpha(new Color32(88,232,255,255),env*0.92f));
-                EmitQuad(impactPos,z-0.004f,flareSize,UvStar,WithAlpha(new Color32(235,252,255,255),env));
+                float flash=isGather?1f-Jump.Ease(0.07f,0.46f,p):Jump.Ease(0.59f,0.79f,p)*(1f-Jump.Ease(0.79f,1f,p));
+                Vector2 impact=isGather?e.from:e.to;
+                if(flash>0f && (impact-e.pole).sqrMagnitude>0.075f) {
+                    EmitQuad(impact,z,0.48f,UvOrb,WithAlpha(Ice,flash*0.74f));
+                    EmitQuad(impact,z,0.39f,UvStar,WithAlpha(White,flash));
+                }
             }
         }
 

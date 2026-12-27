@@ -204,7 +204,7 @@ namespace SingularitySupplier {
                         dock.searchCursor=(idx+1)%orders.Count;
                         if(!dock.ReserveStock(cargoClaim,mTag,mKg,f,sweepOnly)){ReleaseAll();continue;}
                         job=f;tripTonnes=dock.tonnes;wirelessDelivery=true;jobSweepOnly=sweepOnly;
-                        TransferFx.Signal(dock.index.id,dock.VisualPos,VisualPos,StarAnchor);
+                        TransferFx.Signal(dock.index.id,StarAnchor);
                         cargoItem=mGo;cargoTag=mTag;cargoMass=mKg;cargoName=mName;
                         targetName=OrderLease.ObjectName(f.destination);
                         taskLabel=OrderLease.ChoreTitle(f);

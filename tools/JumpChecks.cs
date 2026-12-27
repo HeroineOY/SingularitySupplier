@@ -103,6 +103,14 @@ namespace SingularitySupplier {
             Console.WriteLine("OK independent spin: 3 slots, 5 headings, pause, rotating core during lock, release");
             for(int i=0;i<18;i++)foreach(bool star in new[]{false,true})new SupplyDock().Trial(i,star);
             Check(Jump.HoleScale(0)==1 && Jump.HoleScale(0.6f)==0 && Jump.HoleScale(1)==1,"collapse");
+            Check(Jump.HoleScale(0.11f)>1.04f && Jump.HoleScale(0.42f)<0.21f,"swell and pinch");
+            for(int tick=0;tick<=1000;tick++) {
+                float p=tick/1000f,value=Jump.HoleScale(p);
+                Check(value>=0f && value<=1.0671f,"collapse bounds");
+                if(tick>120 && tick<=480)Check(value<=Jump.HoleScale((tick-1)/1000f),"collapse direction");
+                if(tick>=480)Check(value==Jump.Ease(0.73f,0.98f,p),"original exit scale");
+            }
+            Console.WriteLine("OK 1001 collapse samples: bounded swell, inward motion and unchanged exit");
             Check(Jump.Alignment(0.3f)==1 && Jump.StarTravel(0.3f)==0 && Jump.StarTravel(0.8f)==1 && Jump.Streak(1)==0,"polar transit");
             Console.WriteLine("OK 36 jump cases: timing, off, approach, charge, detour, cancellation, obstruction, world, order, energy, one landing");
         }

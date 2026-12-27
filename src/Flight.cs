@@ -164,7 +164,8 @@ namespace SingularitySupplier {
             if(warping) {
                 float p=jump.Progress;
                 pos=p<0.5f?jump.from:jump.to;
-                bobY*=1f-Mathf.Sin(p*Mathf.PI);
+                jump.heading=roll;
+                bobY*=p<0.5f?1f-Jump.Ease(0f,0.13f,p):1f-Mathf.Sin(p*Mathf.PI);
                 size=Mathf.Max(0.001f,Jump.HoleScale(p));
                 TransferFx.Watch(jump);
             }

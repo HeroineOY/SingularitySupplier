@@ -47,25 +47,15 @@ namespace SingularitySupplier {
                     WithAlpha(tint,(tint.a/255f)*Jump.Ease(0f,0.44f,t)*(1f-Jump.Ease(0.85f,1f,t))),i==0);
             }
         }
-        void Dipole(Vector2 center,Vector2 axis,float z,float radius,float strength) {
-            Vector2 a=center-axis*radius,b=center+axis*radius;
-            for(int side=-1;side<=1;side+=2) {
-                Vector2 ctrl=center+Normal(axis)*(radius*1.85f*side);
-                EmitCurvedBeam(a,ctrl,b,z,9,0.075f,WithAlpha(Blue,strength));
-                EmitCurvedBeam(a,ctrl,b,z,9,0.034f,WithAlpha(Ice,strength));
-            }
-            EmitQuad(a,z,0.15f,UvStar,WithAlpha(Ice,strength));
-            EmitQuad(b,z,0.23f,UvStar,WithAlpha(White,strength));
-        }
-        void Dispatch(Effect e,float z,float p) {
-            float k=Mathf.Sin(Mathf.PI*p);
-            if((e.pole-e.from).sqrMagnitude<16f) {
-                Vector2 head=EvalQuad(e.from,e.ctrl,e.pole,Jump.Ease(0,0.8f,p));
-                Ray(e.from,head,z,0.033f,WithAlpha(Ice,0.8f*k));
-                EmitQuad(head,z,0.24f,UvStar,WithAlpha(White,k));
-            }
-            Arc(e.from,z,0.39f,0.82f,p*4f,3.4f,0.05f,WithAlpha(Gold,k));
-            Dipole(e.pole,e.axis,z,0.14f+0.21f*k,k);
+        // Keep the silhouette open. Both accents grow out of the painted jets.
+        void PolarFlash(Vector2 center,Vector2 axis,float z,float strength) {
+            if(strength<=0f)return;
+            Vector2 north=center+axis*0.17f,south=center-axis*0.15f;
+            EmitQuad(north,z,0.16f+0.07f*strength,UvOrb,WithAlpha(Ice,0.91f*strength));
+            EmitQuad(north,z,0.14f,UvStar,WithAlpha(White,strength));
+            EmitQuad(south,z,0.14f,UvOrb,WithAlpha(Ice,0.8f*strength));
+            Ray(center+axis*(0.20f+0.115f*strength),center+axis*0.09f,z,0.034f,WithAlpha(White,strength));
+            Ray(center-axis*(0.17f+0.077f*strength),center-axis*0.08f,z,0.029f,WithAlpha(Ice,strength));
         }
 
         // One unmodified silhouette per pickup. Uniform scale only, no stretching or rotation.
@@ -94,6 +84,101 @@ namespace SingularitySupplier {
             }
         }
 
+        // Sample each filament once for its dim outer sheath and bright, tapered inner strand.
+        // The leading edge stops on the shrinking photon rim, keeping the shadow clear.
+        void Filament(Vector2 center,float z,float angle,float sweep,float outer,float inner,
+                      float width,float alpha,int seed) {
+            if(alpha<=0.001f || outer<=inner)return;
+            const int segments=20;
+            int start=verts.Count;
+            Vector2 last=Vector2.zero;
+            for(int i=0;i<=segments;i++) {
+                float u=(float)i/segments,v=1f-u;
+                float t=angle+sweep*u*(0.73f+0.27f*u);
+                float r=inner+(outer-inner)*v*(0.45f+0.55f*v);
+                Vector2 d=Dir(t);
+                float ridge=0.88f+0.12f*Mathf.Sin(16f*u+seed);
+                Vector2 at=center+new Vector2(d.x*r,d.y*(inner+(r-inner)*0.71f));
+                Vector2 normal=i==0?Normal(d):Normal((at-last).normalized);
+                last=at;
+                float profile=Mathf.Sin(u*Mathf.PI)*(0.28f+1.26f*u)*ridge;
+                Color32 tint=Color32.Lerp(Violet,new Color32(255,100,39,255),Jump.Ease(0.08f,0.7f,u));
+                Pair(at,normal*(width*profile),z,WithAlpha(tint,alpha*0.92f),i==0);
+            }
+            for(int i=0;i<=segments;i++) {
+                int idx=start+2*i;
+                Vector2 a=verts[idx],b=verts[idx+1];
+                float u=(float)i/segments;
+                Color32 color=Color32.Lerp(Gold,Cream,Jump.Ease(0.4f,1f,u));
+                Pair((a+b)*0.5f,(b-a)*0.096f,z,WithAlpha(color,alpha*Jump.Ease(0.03f,0.52f,u)),i==0);
+            }
+            // A split strand along one edge breaks up the regular spiral.
+            if(seed%2==0)for(int i=2;i<=segments-3;i++) {
+                int idx=start+2*i;
+                Vector2 a=verts[idx],b=verts[idx+1];
+                float u=(float)(i-2)/(segments-5);
+                Pair(Vector2.Lerp(a,b,0.26f+0.14f*Mathf.Cos(6f*u)),(b-a)*0.082f,z,
+                    WithAlpha(Gold,0.73f*alpha*Mathf.Sin(Mathf.PI*u)),i==2);
+            }
+        }
+
+        void Collapse(Vector2 at,float z,float p,float roll) {
+            if(p<=0f || p>=0.61f)return;
+            float size=Jump.HoleScale(p);
+            float fall=Jump.Ease(0.12f,0.47f,p);
+            float tension=Jump.Ease(0f,0.18f,p)*(1f-Jump.Ease(0.36f,0.49f,p));
+            float rim=0.224f*size;
+            Vector2 axis=Dir(roll);
+            if(tension>0f) {
+                // Uneven, staggered streams bend inward. No closed outline around the origin.
+                for(int i=0;i<7;i++) {
+                    float seed=(i*0.618034f)%1f;
+                    float phase=(i*0.371f)%1f;
+                    float pull=Jump.Ease(0.07f+phase*0.15f,0.42f+phase*0.066f,p);
+                    float strength=tension*Jump.Ease(phase*0.1f,0.16f+phase*0.06f,p);
+                    float angle=roll+i*2.39996f+0.91f*pull-0.24f;
+                    float outer=(0.69f+seed*0.36f)*(1f-0.88f*pull);
+                    float inner=rim+(1f-pull)*(0.015f+0.064f*phase);
+                    Filament(at,z,angle,1.09f+1.08f*seed+0.65f*pull,outer,inner,
+                        (0.11f+0.078f*phase)*(1f-0.66f*pull),strength,i);
+                }
+                // Small points accelerate toward the same center at different times.
+                for(int i=0;i<31;i++) {
+                    float start=(i*0.381966f)%1f,delay=(i*0.729f)%1f;
+                    float t=Jump.Ease(0.02f+delay*0.21f,0.32f+start*0.15f,p);
+                    if(t<=0 || t>=1f)continue;
+                    float heat=tension*Mathf.Sin(t*Mathf.PI);
+                    Vector2 d=Dir(roll+i*2.4f+0.85f*t);
+                    Vector2 point=at+d*rim+new Vector2(d.x,d.y*0.55f)*((0.50f+0.36f*start)*(1f-t));
+                    if(i%2==0) {
+                        Vector2 tail=point+(d-Normal(d)*0.64f)*(0.049f+0.17f*t);
+                        Ray(tail,point,z,0.012f+0.016f*delay,WithAlpha(Gold,heat));
+                    }
+                    EmitQuad(point,z,0.023f+0.054f*delay,UvOrb,WithAlpha(Cream,heat));
+                }
+                // Accretion disk pinches into a horizontal seam before the last flash.
+                for(int side=-1;side<=1;side+=2) {
+                    Vector2 a=at+axis*(side*(0.94f-0.72f*fall));
+                    Vector2 b=at+axis*(side*rim);
+                    Ray(a,b,z,0.092f,WithAlpha(Gold,tension));
+                    Ray(a,b,z,0.026f,WithAlpha(Cream,tension));
+                }
+            }
+            float pinch=Jump.Ease(0.35f,0.457f,p)*(1f-Jump.Ease(0.457f,0.61f,p));
+            if(pinch>0f) {
+                float length=0.64f*(1f-Jump.Ease(0.424f,0.57f,p));
+                EmitQuad(at,z,0.85f*pinch,UvOrb,WithAlpha(Violet,pinch*0.82f));
+                EmitQuad(at,z,0.50f*pinch,UvOrb,WithAlpha(Gold,pinch));
+                for(int side=-1;side<=1;side+=2) {
+                    Vector2 a=at+axis*(side*length);
+                    Ray(a,at,z,0.052f,WithAlpha(Gold,pinch));
+                    Ray(a,at,z,0.016f,WithAlpha(Cream,pinch));
+                }
+                EmitQuad(at,z,0.42f*pinch,UvStar,WithAlpha(White,pinch));
+                Disc(at,z,0.036f*pinch,1f,WithAlpha(Cream,pinch),16);
+            }
+        }
+
         void EmitJump(Jump j,float z) {
             float p=j.Progress;
             Vector2 a=j.from,b=j.to;
@@ -101,40 +186,31 @@ namespace SingularitySupplier {
                 Vector2 axis=(b-a).normalized;
                 float u=Jump.StarTravel(p),k=Jump.Streak(p);
                 Vector2 head=Vector2.Lerp(a,b,u);
-                float span=Mathf.Min(3.5f,(head-a).magnitude);
-                if(p<0.44f) {
-                    float charge=Mathf.Sin(Mathf.PI*p/0.44f);
-                    Dipole(a,Dir((j.heading+90f)*Mathf.Deg2Rad),z,0.2f+0.21f*charge,charge);
-                    Ray(a-axis*0.18f,a+axis*0.82f,z,0.056f,WithAlpha(Ice,charge*Jump.Alignment(p)));
+                float span=Mathf.Min(2.15f,(head-a).magnitude*0.74f)*(1f-Jump.Ease(0.70f,0.9f,p));
+                Vector2 north=Dir((j.heading+90f)*Mathf.Deg2Rad);
+                if(p<0.35f) {
+                    float charge=Jump.Ease(0,0.23f,p)*(1f-Jump.Ease(0.26f,0.35f,p));
+                    PolarFlash(head,north,z,charge);
+                    Ray(head+north*(0.16f+0.32f*charge),head+north*0.11f,z,0.043f,WithAlpha(Ice,charge*Jump.Alignment(p)));
                 }
                 if(k>0f) {
                     Vector2 tail=head-axis*span;
-                    Ray(tail,head,z,0.22f,WithAlpha(Blue,0.93f*k));
-                    Ray(tail,head,z,0.125f,WithAlpha(Ice,k));
-                    Ray(tail,head,z,0.052f,WithAlpha(White,k));
-                    for(int i=1;i<=6;i++) {
-                        Vector2 mote=head-axis*(span*i/7f)+Normal(axis)*(0.14f*Mathf.Sin(4f*i+12f*p));
-                        EmitQuad(mote,z,0.16f,UvStar,WithAlpha(Ice,k));
+                    if(span>0.03f) {
+                        Ray(tail,head,z,0.139f,WithAlpha(Blue,0.86f*k));
+                        Ray(tail,head,z,0.072f,WithAlpha(Ice,k));
+                        Ray(tail,head,z,0.029f,WithAlpha(White,k));
+                        for(int i=1;i<=3;i++) {
+                            Vector2 mote=head-axis*(span*i/4f)+Normal(axis)*(0.072f*Mathf.Sin(4f*i+12f*p));
+                            EmitQuad(mote,z,0.10f,UvStar,WithAlpha(Ice,k));
+                        }
                     }
-                    EmitQuad(head,z,0.74f,UvOrb,WithAlpha(Ice,k));
-                    EmitQuad(head,z,0.55f,UvStar,WithAlpha(White,k));
+                    EmitQuad(head,z,0.46f,UvOrb,WithAlpha(Ice,k));
+                    EmitQuad(head,z,0.29f,UvStar,WithAlpha(White,k));
                 }
-                if(p>0.70f) {
-                    float end=Jump.Ease(0.70f,1f,p),flash=Mathf.Sin(end*Mathf.PI);
-                    Dipole(b,axis,z,0.43f-0.25f*end,flash);
-                    EmitQuad(b,z,0.30f+end*0.88f,UvRing,WithAlpha(Ice,flash));
-                }
+                if(p>0.78f)PolarFlash(b,north,z,Mathf.Sin(Jump.Ease(0.78f,1f,p)*Mathf.PI));
                 return;
             }
-            if(p<0.62f) {
-                float fade=Mathf.Sin(Mathf.PI*p/0.62f),r=0.067f+0.64f*(1f-Jump.Ease(0f,0.51f,p));
-                Arc(a,z,r,1f,6f*p,4.8f,0.072f,WithAlpha(Gold,fade));
-                Arc(a,z,r*1.29f,0.82f,6f*p+3f,3.6f,0.045f,WithAlpha(Violet,fade));
-                if(p>0.32f) {
-                    Disc(a,z,0.057f,1f,WithAlpha(Ink,fade));
-                    EmitQuad(a,z,0.21f,UvRing,WithAlpha(Cream,fade));
-                }
-            }
+            Collapse(a,z,p,j.heading*Mathf.Deg2Rad);
             // Concurrent destination seed -> reversed, ejecting white disk -> original dark center.
             float open=Jump.Ease(0.12f,0.72f,p),close=Jump.Ease(0.72f,0.97f,p);
             float power=(1f-close)*Jump.Ease(0f,0.055f,p);
