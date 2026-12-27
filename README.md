@@ -1,6 +1,11 @@
-# 奇点供应 · Singularity Supplier 1.6.4
+# 奇点供应 · Singularity Supplier 1.6.5
 
 [最新正式发布包（GitHub Releases）](https://github.com/HeroineOY/SingularitySupplier/releases/latest) · [稳定性审查与实机清单](STABILITY.md) · [开源协议 (MIT)](LICENSE)
+
+### v1.6.5 黑洞光丝衔接
+
+- 坍缩时，四对长短交错的光丝绕黑洞中心成对旋入。同一对同步收拢，各对依次加速，亮点沿光丝滑向中心。
+- 光丝根部顺着光子环弯入，随视界一起浮动、收缩。白洞展开、整件取货、中子星和传送时长保持不变。
 
 ### v1.6.4 坍缩与磁极光效
 

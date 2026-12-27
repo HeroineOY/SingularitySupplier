@@ -141,6 +141,15 @@ static partial class Verify {
             for(int n=0;n<32;n++){
                 var frame=sprites[i,n]=sheet.Clone(new Rectangle(n%4*w,n/4*h,w,h),PixelFormat.Format32bppArgb);
                 var p=Pixels.Read(frame);
+                if(i==1) {
+                    double radius=w*Balance.PhotonRimRatio;
+                    for(int deg=0;deg<360;deg++) {
+                        double angle=deg*Math.PI/180;
+                        int x=(int)(w/2.0+radius*Math.Cos(angle)),y=(int)(h/2.0+radius*Math.Sin(angle));
+                        int pixel=4*(y*w+x);
+                        Require(p[pixel+3]>=200 && p[pixel+2]>=180 && p[pixel+1]>=80,"filament missed bright rim");
+                    }
+                }
                 if(n==0)mask=p;
                 bool different=false;
                 for(int j=0;j<w*h;j++){

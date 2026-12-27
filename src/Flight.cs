@@ -12,6 +12,7 @@ namespace SingularitySupplier {
         const int Frames=32,NeutronFrames=16;
         static readonly string[] Names={"lens","horizon","disk"};
         static Sprite[][] sprites;
+        static float rimRadius;
         static Texture2D[] textures;
         static Sprite[] neutronSprites,coreSprites;
         static Texture2D neutronTex;
@@ -46,6 +47,7 @@ namespace SingularitySupplier {
                     throw new InvalidDataException(Names[n]);
                 tex.wrapMode=TextureWrapMode.Clamp;tex.filterMode=FilterMode.Bilinear;
                 int w=tex.width/4,h=tex.height/8;
+                if(n==1)rimRadius=(w/ppu)*Balance.PhotonRimRatio;
                 sprites[n]=new Sprite[Frames];
                 for(int f=0;f<Frames;f++){
                     var rect=new Rect(w*(f%4),h*(7-f/4),w,h);
@@ -158,6 +160,7 @@ namespace SingularitySupplier {
             float liveSpeed=Mathf.Sqrt(smoothVx*smoothVx+smoothVy*smoothVy);
             float liveHover=1f-Mathf.Clamp01(liveSpeed/1.8f);
             float bobY=Mathf.Sin(hoverClock*2.6f)*0.052f*liveHover;
+            float hPulse=Balance.HorizonScale*(1f+0.008f*Mathf.Sin(hoverClock*2.6f+1.2f)*liveHover);
             bool warping=jump!=null && jump.active;
             if(jump!=null)jump.snap=false;
             float size=1f;
@@ -166,6 +169,8 @@ namespace SingularitySupplier {
                 pos=p<0.5f?jump.from:jump.to;
                 jump.heading=roll;
                 bobY*=p<0.5f?1f-Jump.Ease(0f,0.13f,p):1f-Mathf.Sin(p*Mathf.PI);
+                jump.originBob=p<0.5f?bobY:0f;
+                jump.rimFactor=rimRadius*hPulse;
                 size=Mathf.Max(0.001f,Jump.HoleScale(p));
                 TransferFx.Watch(jump);
             }
@@ -187,8 +192,6 @@ namespace SingularitySupplier {
             parts[2].transform.localScale=diskScale;
             parts[2].transform.localPosition=diskOffset;
 
-            // Subtle breathing on upright event horizon only when hovering.
-            float hPulse=Balance.HorizonScale*(1f+0.008f*Mathf.Sin(hoverClock*2.6f+1.2f)*liveHover);
             parts[1].transform.localScale=new Vector3(hPulse,hPulse,1f);
 
             bool inOverlay=OverlayScreen.Instance!=null && OverlayScreen.Instance.GetMode()!=OverlayModes.None.ID;

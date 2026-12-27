@@ -11,6 +11,8 @@ namespace SingularitySupplier {
         public const int NeutronMaxDeliverBatch=8,NeutronMaxGatherBatch=4;
         public const float OrbitRadiusX=0.78f,OrbitRadiusY=0.34f,OrbitOmega=1.45f,NeutronSizeCells=0.40f;
         public const float HorizonScale=0.966f;
+        // White-gold crest on the horizon atlas, as a fraction of one frame's width.
+        internal const float PhotonRimRatio=109f/240f;
         // Project the rotating magnetic axis separately from the faster surface markings.
         // The visible pole slews once, then stays locked. The surface never stops spinning.
         internal struct Spin {

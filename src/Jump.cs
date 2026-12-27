@@ -8,6 +8,9 @@ namespace SingularitySupplier {
         internal const float Delay=2f, HoleTime=0.84f, StarTime=0.60f;
         internal float flying,age;
         internal float heading=0f; // Rendered disk bank or magnetic pole, in degrees.
+        // Visual offsets only. Keep the departure point fixed for simulation and recovery.
+        internal float originBob=0f;
+        internal float rimFactor=0f;
         internal bool active,star,snap;
         internal int world;
         internal Vector3 from,to;
